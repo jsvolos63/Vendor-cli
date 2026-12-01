@@ -631,7 +631,7 @@ jobs:
     if: inputs.release-title != '' && needs.bump.outputs.merge-sha != ''
     permissions:
       contents: write   # the tag and the release; a called workflow cannot elevate
-    uses: jsvolos63/vendor-cli/.github/workflows/release.yml@46d45e887c88d639d533695bc101fb9fbf544b4e # v0.22.7
+    uses: jsvolos63/vendor-cli/.github/workflows/release.yml@f71f1713e7adafd83598d153e93d6e58cfa6375f # v0.24.0
     with:
       title: ${{ inputs.release-title }}
       ref: ${{ needs.bump.outputs.merge-sha }}
