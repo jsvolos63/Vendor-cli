@@ -4,8 +4,9 @@
 // this file they were validated only by being executed: family-ci.yml,
 // release.yml and dependabot-merge.yml by this repo's own callers, and
 // kit-pin-bump.yml by NOBODY here — this repo pins no kit, so it has no caller
-// of that workflow, and every edit to it is first executed in twelve consumer
-// repos on a Monday morning, on a schedule whose failure notifies nobody. That
+// of that workflow, and every edit to it is first executed in the
+// consumer repos, at the monthly bump after their pin rolls, on a schedule
+// whose failure notified nobody. That
 // is how it stayed broken for five weeks in four repos.
 //
 // A workflow run can only prove the paths it takes. What this file proves is
@@ -32,7 +33,9 @@
 // that cannot is pinned by release SHA, no `uses:` names `@main`, every
 // workflow grants nothing at the top level and each job exactly its measured
 // grants, the self-callers gate their workflow_run jobs, and the install
-// defaults run no package scripts.
+// defaults run no package scripts. Since 0.24.1 that nested pin is checked
+// against the commit it names, which is the one thing here that needs the
+// network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -387,6 +390,138 @@ test('actions follow the pinning policy: this repo\'s code at its own commit or 
   }
   assert.equal(rawCount, parsedCount, 'the raw scan and the parsed tree disagree on how many `uses:` there are');
   assert.equal(ownPins, 1, 'exactly one self-reference should be a release pin: the bump\'s nested release.yml call');
+});
+
+// The nested release.yml call above, held to the COMMIT it names. The shape test
+// passes a SHA that does not exist, or one that is another release than its
+// comment says, and checkCall reads the release.yml on disk here, not the one
+// that will run; any of the three stops every caller's monthly bump at once.
+//
+// This is the one test that needs the network: CI's checkout is shallow, with
+// no tags, so the tag is asked of the remote and the commit fetched from it
+// (public, over https). "No such commit" and "could not ask" are different
+// sentences, and both fail: a check that could not run must not read as green.
+const NO_SUCH_COMMIT = /not our ref|couldn't find remote ref|unadvertised object/i;
+
+/** Every way the pin `sha` (commented `tag`) is wrong at `remote` for `job`,
+ *  the calling job; [] when it is right. Throws when the remote cannot be asked. */
+function nestedPinProblems({ remote, sha, tag, file, job }) {
+  const dir = mkdtempSync(join(tmpdir(), 'nested-pin-'));
+  const git = (...args) => spawnSync('git', args, {
+    cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+  });
+  const cannotAsk = (r) => new Error(`could not ask ${remote}, so this says nothing about the pin: ${(r.stderr || r.error?.message || '').trim()}`);
+  try {
+    assert.equal(git('init', '--quiet', '--bare').status, 0, 'git init');
+    const refs = git('ls-remote', remote, `refs/tags/${tag}`, `refs/tags/${tag}^{}`);
+    if (refs.status !== 0) throw cannotAsk(refs);
+    const got = git('fetch', '--quiet', '--depth=1', remote, sha);
+    if (got.status !== 0) {
+      if (NO_SUCH_COMMIT.test(got.stderr)) return [`no such commit: ${sha} is not in ${remote}`];
+      throw cannotAsk(got);
+    }
+    const problems = [];
+    // An annotated tag lists its own object first and the commit as `^{}`.
+    const tagged = refs.stdout.trim().split('\n').at(-1).split(/\s/)[0];
+    if (tagged !== sha) problems.push(`${tag} is ${tagged || 'not a tag there'}, not ${sha}`);
+    const shown = git('show', `${sha}:.github/workflows/${file}`);
+    if (shown.status !== 0) return [...problems, `${sha} has no .github/workflows/${file}`];
+    const call = parse(shown.stdout).value?.on?.workflow_call;
+    if (call === undefined) return [...problems, `${file} at ${sha} is not on: workflow_call`];
+    for (const [kind, passed] of [['input', job.with], ['secret', job.secrets]]) {
+      const declared = call?.[`${kind}s`] || {};
+      for (const k of Object.keys(passed || {})) {
+        if (!(k in declared)) problems.push(`passes ${kind} \`${k}\`, which ${file} at ${tag} does not declare`);
+      }
+      for (const [k, spec] of Object.entries(declared)) {
+        if (spec?.required && !(k in (passed || {}))) problems.push(`omits ${kind} \`${k}\`, which ${file} at ${tag} requires`);
+      }
+    }
+    return problems;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('the nested release.yml pin names a real commit, the release its comment says, and a workflow that takes this call', () => {
+  const job = wf('kit-pin-bump.yml').jobs.release;
+  const m = /uses:\s*(\S+)@([0-9a-f]{40})\s*#\s*(v\d+\.\d+\.\d+)\s*$/m.exec(WF['kit-pin-bump.yml'].src.slice(WF['kit-pin-bump.yml'].src.indexOf('\n  release:')));
+  assert.ok(m, 'the release job\'s pin was not found');
+  assert.equal(`${m[1]}@${m[2]}`, job.uses, 'the pin read from the text is the one GitHub will run');
+  assert.deepEqual(nestedPinProblems({
+    remote: 'https://github.com/jsvolos63/vendor-cli.git', sha: m[2], tag: m[3], file: localTarget(job.uses), job,
+  }), []);
+});
+
+test('meta: the nested-pin check fails on each thing it is for, and tells "no such commit" from "could not ask"', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nested-pin-remote-'));
+  try {
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' }).trim();
+    git('init', '--quiet');
+    git('config', 'uploadpack.allowAnySHA1InWant', 'true');
+    const commit = (yaml, message) => {
+      mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
+      writeFileSync(join(dir, '.github', 'workflows', 'release.yml'), yaml);
+      git('add', '-A'); git('commit', '--quiet', '-m', message);
+      return git('rev-parse', 'HEAD');
+    };
+    const yaml = (inputs) => `on:\n  workflow_call:\n    inputs:\n${inputs}    secrets:\n      TOKEN:\n        required: false\n`;
+    const old = commit(yaml('      title:\n        required: true\n'), 'one');
+    git('tag', 'v1.0.0');
+    const now = commit(yaml('      title:\n        required: true\n      ref:\n        required: true\n'), 'two');
+    git('tag', '-a', 'v1.1.0', '-m', 'annotated');
+    const check = (over) => nestedPinProblems({ remote: dir, sha: now, tag: 'v1.1.0', file: 'release.yml', job: { with: { title: 't', ref: 'r' } }, ...over });
+    assert.deepEqual(check({}), [], 'an annotated tag names its commit too');
+    assert.deepEqual(check({ sha: old, tag: 'v1.0.0', job: { with: { title: 't' }, secrets: { TOKEN: 'x' } } }), []);
+    assert.deepEqual(check({ tag: 'v1.0.0' }), [`v1.0.0 is ${old}, not ${now}`]);
+    assert.deepEqual(check({ tag: 'v9.9.9' }), [`v9.9.9 is not a tag there, not ${now}`]);
+    assert.deepEqual(check({ sha: old, tag: 'v1.0.0' }), ['passes input `ref`, which release.yml at v1.0.0 does not declare']);
+    assert.deepEqual(check({ job: { with: { title: 't' } } }), ['omits input `ref`, which release.yml at v1.1.0 requires']);
+    assert.deepEqual(check({ job: { with: { title: 't', ref: 'r' }, secrets: { KEY: 'x' } } }), ['passes secret `KEY`, which release.yml at v1.1.0 does not declare']);
+    const none = '0123456789abcdef0123456789abcdef01234567';
+    assert.deepEqual(check({ sha: none }), [`no such commit: ${none} is not in ${dir}`]);
+    // Neither of the two requests may turn a failure to ask into an answer:
+    // here the tag list is refused, then only the fetch (the remote lists its
+    // tags but cannot send the commit).
+    assert.throws(() => check({ remote: 'https://127.0.0.1:1/vendor-cli.git' }), /could not ask .*this says nothing about the pin/);
+    const blob = git('rev-parse', `${now}:.github/workflows/release.yml`);
+    rmSync(join(dir, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+    assert.throws(() => check({}), /could not ask .*this says nothing about the pin/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('release.yml refuses a version that is no version, and tags a real one', () => {
+  // The real step. node prints `undefined` for a version-file with no version
+  // field, and `null` for a null one; both used to be tagged.
+  const step = wf('release.yml').jobs.release.steps.find((s) => s.name === 'Create the release when the version is new');
+  const go = (json) => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-step-'));
+    try {
+      writeFileSync(join(dir, 'gh'), '#!/usr/bin/env bash\nif [ "$2" = view ]; then exit 1; fi\necho "$*" >> "$FAKE_LOG"\n', { mode: 0o755 });
+      writeFileSync(join(dir, 'package.json'), json);
+      const r = spawnSync('bash', ['-c', step.run], {
+        cwd: dir, encoding: 'utf8',
+        env: {
+          ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'jsvolos63/example', TARGET_SHA: 'd'.repeat(40),
+          TITLE: 'Example', VERSION_FILE: 'package.json', FAKE_LOG: join(dir, 'log'),
+        },
+      });
+      return { status: r.status, out: r.stdout + r.stderr, log: existsSync(join(dir, 'log')) ? readFileSync(join(dir, 'log'), 'utf8') : '' };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  for (const bad of ['{"name":"x"}', '{"version":null}', '{"version":"undefined"}', '{"version":""}', '{"version":"-1"}', '{"version":"1.0 0"}']) {
+    const r = go(bad);
+    assert.equal(r.status, 1, `${bad}: ${r.out}`);
+    assert.equal(r.log, '', `${bad} was tagged`);
+    assert.match(r.out, /::error::refusing to tag suspicious version '.*' from package\.json/);
+  }
+  const ok = go('{"version":"1.2.3"}');
+  assert.equal(ok.status, 0, ok.out);
+  assert.equal(ok.log, `release create v1.2.3 --repo jsvolos63/example --target ${'d'.repeat(40)} --title Example v1.2.3 --generate-notes\n`);
 });
 
 test('every shared action parses, reads every input it declares, and is called with declared inputs only', () => {

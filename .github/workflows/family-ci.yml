@@ -27,9 +27,10 @@
 # both. It is opt-in — see that input's description.
 #
 # One place to bump an action, tighten a gate, or add a family-wide check.
-# Treat edits here like kit API changes: they land in every repo's next CI
-# run at once. This repo's own test.yml references the workflow locally
-# (uses: ./...), so a PR that edits it is validated by its own edited copy.
+# Treat edits here like kit API changes. A consumer runs one once this repo has
+# released it (bump the version) and Dependabot has rolled that repo's pin.
+# This repo's own test.yml references the workflow locally (uses: ./...), so a
+# PR that edits it is validated by its own edited copy.
 #
 # The workflow checks out THIS repo alongside the caller so the kit-pin
 # pre-flight and the CLAUDE.md family-conventions check run from a bare
@@ -79,9 +80,9 @@ on:
 
           OPT-IN, and deliberately not "use .nvmrc if one exists": a repo with
           a stale version file would otherwise have its CI silently retargeted
-          by an edit here, and edits here land in every repo's next run at
-          once. Default '' keeps `node-version` authoritative, so this input
-          is a no-op for every caller that does not set it.
+          by an edit here, as its pin rolls. Default '' keeps `node-version`
+          authoritative, so this input is a no-op for every caller that does
+          not set it.
 
           The file must EXIST: setup-node throws rather than falling back, so
           a repo that opts in and later renames or deletes the file gets a
@@ -201,7 +202,8 @@ jobs:
         shell: bash
     env:
       # vendor-cli's own CI validates against the PR's canonical text, not
-      # main's — everyone else runs the family tooling from a main checkout.
+      # main's — everyone else runs the family tooling from a checkout at the
+      # commit it called.
       JFS_VENDOR_CLI_DIR: ${{ github.repository == 'jsvolos63/vendor-cli' && '.' || '.jfs-family/vendor-cli' }}
     steps:
       - uses: actions/checkout@v7

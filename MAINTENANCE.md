@@ -1,6 +1,6 @@
 # Maintaining @jfs/vendor-cli
 
-This repo's own health is the shortest thing in this file: 258 tests green,
+This repo's own health is the shortest thing in this file: 345 tests green,
 `eslint .` clean, no advisories, nothing vendored that could drift, nothing
 deployed, and every version from `v0.17.0` to `v0.21.10` carrying a tag. What
 maintenance here actually turns on is that nearly every file in this repository
@@ -19,8 +19,8 @@ findings each, on the rolling issue #60).
 | --- | --- | --- | --- | --- |
 | `.github/workflows/test.yml` → `family-ci.yml` **locally** (`uses: ./…`), with `node-version-file: .nvmrc`, `install-command: npm ci --ignore-scripts`, `audit: true`, `audit-signatures: true`, `run: npm run lint` + `npm test`, `version-guard-paths: index.mjs bin family tools module-graph` | every push on every branch, every `pull_request`, `workflow_dispatch` | — it *is* the gate | nothing | red on the commit or the PR. The only automation here whose failure appears where somebody is already looking. |
 | `.github/workflows/release-self.yml` → `release.yml` locally | `workflow_run` on **Test** completed, `branches: [main]`; plus `workflow_dispatch` | the `v<version>` tag and its GitHub release | nothing | nothing — but it demonstrably works here. Every version back to `v0.17.0` is tagged and `v0.21.7` sits on `7a1e0b5`. Merges to `main` in this repo are made with a user token, which fires the push CI run the gate waits on; that is why this repo does not have the untagged-version problem three consumers do. |
-| `.github/workflows/dependabot-merge-self.yml` → `dependabot-merge.yml` locally | `workflow_run` on **Test** completed | every minor/patch bump, squash-merged on green — except, since 0.22.0, a grouped update of a direct production dependency (here only `esbuild`) | **every major**, a grouped production bump, and any PR the parser cannot read | a PR sits open and nobody is told — until the monitor's weekly run, which now reports a bot PR that is red or conflicted at any age, not only one older than a week. A PR held on purpose carries the label `hold` and is named by number in this file, and is then listed as held rather than reported. |
-| `.github/workflows/family-liveness.yml` (`cron: '10 8 * * *'`, daily at 08:10 UTC since 2026-11-05, ~90 minutes after the monthly kit-pin bump on the 2nd) + dispatch | daily; comments on the issue only when the findings change or a week passes | the family's four weekly questions asked mechanically, question 4 including a green PR left open over a day; one rolling issue in *this* repo; a red run | acting on whatever it finds | its own red run and issue #60. Run 35789279594 (dispatched 2026-09-22 21:53 UTC, 16:53 CDT) exited 2, could-not-check, because the `FAMILY_READ_TOKEN` secret did not exist, and opened #60 saying so — the failure mode working as designed. The owner created the token on 2026-09-23: run 35914155538's first attempt still met nine private repos answering 404 (exit 2), and its second attempt and run 35918562939 (20:19 and 20:49 UTC, 15:19 and 15:49 CDT) read all fourteen repos and exited 1 with 44 findings each. Two of those were Surf-Tracker #256, a Dependabot major held by decision in that repo's MAINTENANCE.md and red by design — which a monitor with no way to tell a hold from neglect reports every Monday for ever. Since 0.21.9 a bot PR labelled `hold` AND named as `#<number>` in its repo's MAINTENANCE.md is listed under "Held" instead; a label with no record is a finding of its own. Since 0.22.0 a dispatch of a scheduled workflow newer than its last scheduled run decides question 1, a pin is judged against the repo's own last bump run rather than a commit count, and a healthy run closes #60 — an open #60 means a session is needed now. |
+| `.github/workflows/dependabot-merge-self.yml` → `dependabot-merge.yml` locally | `workflow_run` on **Test** completed | every minor/patch bump, squash-merged on green — except, since 0.22.0, a grouped update of a direct production dependency (here only `esbuild`) and, since 0.24.1, a grouped development update whose lockfile moves a production entry | **every major**, those two, and any PR the parser cannot read | a PR sits open and nobody is told — until the monitor's daily run, which reports a bot PR that is red or conflicted at any age, not only one older than a week. A PR held on purpose carries the label `hold` and is named by number in this file, and is then listed as held rather than reported. |
+| `.github/workflows/family-liveness.yml` (`cron: '10 8 * * *'`, daily at 08:10 UTC since 2026-11-05, ~90 minutes after the monthly kit-pin bump on the 2nd) + dispatch | daily; comments on the issue only when the findings change or a week passes | the family's four weekly questions asked mechanically, question 4 including a green PR left open over a day, and two more since 0.24.1 (Dependabot alerts switched off in any repo; a consumer-facing workflow changed here and not released); one rolling issue in *this* repo; a red run | acting on whatever it finds | its own red run and issue #60. Run 35789279594 (dispatched 2026-09-22 21:53 UTC, 16:53 CDT) exited 2, could-not-check, because the `FAMILY_READ_TOKEN` secret did not exist, and opened #60 saying so — the failure mode working as designed. The owner created the token on 2026-09-23: run 35914155538's first attempt still met nine private repos answering 404 (exit 2), and its second attempt and run 35918562939 (20:19 and 20:49 UTC, 15:19 and 15:49 CDT) read all fourteen repos and exited 1 with 44 findings each. Two of those were Surf-Tracker #256, a Dependabot major held by decision in that repo's MAINTENANCE.md and red by design — which a monitor with no way to tell a hold from neglect reports every Monday for ever. Since 0.21.9 a bot PR labelled `hold` AND named as `#<number>` in its repo's MAINTENANCE.md is listed under "Held" instead; a label with no record is a finding of its own. Since 0.22.0 a dispatch of a scheduled workflow newer than its last scheduled run decides question 1, a pin is judged against the repo's own last bump run rather than a commit count, and a healthy run closes #60 — an open #60 means a session is needed now. |
 | `.github/dependabot.yml` | npm monthly (weekly Tuesday until the owner's 2026-11-01 decision) — minor+patch in two groups, `production` (`esbuild`) and `minor-and-patch` (development), `open-pull-requests-limit: 5`; `github-actions` monthly (no limit set, so GitHub's default 5); a 7-day `cooldown` on both since 2026-10-01 | opening the PRs | the review of every major and of an `esbuild` minor/patch | a PR sits open — and the monitor reports it once it is a week old. |
 | `.github/workflows/family-ci.yml`, `kit-pin-bump.yml`, `release.yml`, `dependabot-merge.yml` | `workflow_call` only — none of them has a trigger of its own | nothing, for this repo | — | see **Blast radius**. Three of the four run against this repo on every push; the fourth never does. |
 
@@ -31,16 +31,20 @@ Two absences shape everything below.
 `kit-pins:bump` script and no caller of `kit-pin-bump.yml`. The consequence is
 the single most important fact in this file: `kit-pin-bump.yml` is the one
 reusable workflow this repo **does not dogfood**. An edit to it is executed for
-the first time in twelve consumer repos, on the 2nd of the month, on a schedule
-whose failure notifies nobody. That is exactly how it came to be broken for
-four to five weeks in four repos from two unrelated causes, which is what the
-family protocol's "Who watches the watchers" section was written from.
+the first time in the consumer repos, at the monthly bump (the 2nd) after their
+`uses:` pin has rolled to its release, on a page nobody opens. That is exactly
+how it came to be broken for four to five weeks in four repos from two
+unrelated causes, which is what the family protocol's "Who watches the
+watchers" section was written from.
 
 **There is nothing to deploy.** No site, no functions, no service worker, no
 cached shell, no `netlify.toml`, no `versionStamp` block. "Green CI is not
 delivered" in the family block below still applies, but *delivered* here means
-**a consumer's pin has moved to this commit** — work done by the kit-pin bump,
-in twelve other repositories, and the thing that silently stopped.
+**a consumer's pin has moved to this commit**: the npm pin (the generator, the
+bins, the link gate) by the monthly kit-pin bump, which refuses to touch
+`.github/`, and the `uses:` pins (the four workflows, the shared action) by
+Dependabot's `github-actions` entry or by hand. The bump is the half that
+silently stopped.
 
 ## The gate
 
@@ -56,7 +60,7 @@ npm test
 | Step | What it is |
 | --- | --- |
 | `npm run lint` | `eslint .` over `index.mjs`, `bin/`, `module-graph/`, `tools/`, `test/`. `test/fixture-kit/**` is ignored and must stay ignored: those files are deliberately malformed generator INPUTS. |
-| `npm test` | `node --test` over **ten explicitly named files** — `test/test.mjs`, `test/tooling.test.mjs`, `test/claude-md-sync.test.mjs`, `test/maintenance-sync.test.mjs`, `test/family-liveness.test.mjs`, `test/maintenance-doc-check.test.mjs`, `test/sanitizer-policy-sync.test.mjs`, `test/module-graph.test.mjs`, `test/workflows.test.mjs`, `test/dependabot-merge.test.mjs`. 256 cases, ~18 s. |
+| `npm test` | `node --test` over **eleven explicitly named files** — `test/test.mjs`, `test/tooling.test.mjs`, `test/claude-md-sync.test.mjs`, `test/maintenance-sync.test.mjs`, `test/family-liveness.test.mjs`, `test/maintenance-doc-check.test.mjs`, `test/sanitizer-policy-sync.test.mjs`, `test/module-graph.test.mjs`, `test/workflows.test.mjs`, `test/dependabot-merge.test.mjs`, `test/land-bot-pr.test.mjs`. 345 cases, ~15 s. One of them needs the network: the nested `release.yml` pin is checked against GitHub, and fails when GitHub cannot be asked. |
 
 Three properties of that gate matter more than the list.
 
@@ -91,8 +95,11 @@ compares strings case-insensitively — and that is not an assumption: on run
 tooling checkout* concluded **skipped**, which only happens when the equality
 holds. So a PR here validates against its own canonical text and its own
 tooling, not `main`'s, exactly as the header comment claims. If that ever
-changed, every gate in this repo's CI would silently start testing `main`
-instead of the PR.
+changed, the family gates (what runs from `$JFS_VENDOR_CLI_DIR`) would run from
+a second checkout of this repo at `job.workflow_sha`, and `npm run lint` and
+`npm test` would stay in the workspace. GitHub documents a `uses: ./…` call as
+running at the caller's own commit (read on 2026-12-25, not measured in a run),
+so the PR would still be tested against itself.
 
 ## Blast radius — what this repo delivers, and to whom
 
@@ -107,8 +114,8 @@ else in the family. Counts verified by grep across the sibling checkouts on
 | `.github/workflows/release.yml` | 10 consumer repos, and this file's own `kit-pin-bump.yml` (a release-SHA pin, the one nested call that can be neither local nor an expression) | the same pin | yes, `release-self.yml` | silent: a version ships untagged and nothing says so. |
 | `.github/workflows/dependabot-merge.yml` | 14 consumer repos | the same pin | yes, `dependabot-merge-self.yml` | silent: bot PRs stop merging and simply accumulate. |
 | `.github/actions/land-bot-pr` | the bump's write job (from its checkout of this repo at the workflow's own commit) and BearsMockDraft's two refresh crons (`…/land-bot-pr@<sha> # vX.Y.Z`) | the checkout, or the pin | `test/land-bot-pr.test.mjs` runs its scripts | a stuck bump or a stale Bears refresh, reported by the monitor. |
-| `family/family-conventions.md` | 14 CLAUDE.md files | `jfs-claude-md-sync`, checked against vendor-cli **main** | yes | loud and immediate: every consumer's `claude-md-check` goes red the moment this merges, until each is re-synced. Has happened twice, thirteen repos at once the second time; the third edit (2026-10-01) was re-synced in the same session. |
-| `family/maintenance.md` | every MAINTENANCE.md with `maintenance-check: true` — all thirteen consumers by 2026-10-01 | `jfs-maintenance-sync`, checked against **main**; since 0.22.0 the kit-pin bump carries it too, as it carries CLAUDE.md | yes | the same shape and, now that every consumer has opted in, the same blast. The input still defaults false so a repo joining the family is not red for a file it has not written. |
+| `family/family-conventions.md` | 14 CLAUDE.md files | `jfs-claude-md-sync`, checked against the vendor-cli commit the consumer's `uses:` pin names (since 0.23.0; **main** before) | yes | loud, one consumer at a time: its `claude-md-check` goes red on the PR that rolls its pin to the release carrying the edit, until it is re-synced. While the gate read main it was every consumer the moment this merged — twice, thirteen repos at once the second time; the third edit (2026-10-01) was re-synced in the same session. |
+| `family/maintenance.md` | every MAINTENANCE.md with `maintenance-check: true` — all thirteen consumers by 2026-10-01 | `jfs-maintenance-sync`, checked against the same pinned commit; since 0.22.0 the kit-pin bump carries it too, as it carries CLAUDE.md | yes | the same shape and, now that every consumer has opted in, the same reach. The input still defaults false so a repo joining the family is not red for a file it has not written. |
 | `family/sanitizer-policy.json` | `news-kit/index.js` marker regions (the only kit that carries any) | `jfs-sanitizer-policy-sync`, plus the generator's own refusal | no — nothing here carries a policy region | loud and fail-closed: the generator refuses to vendor a kit whose source regions drifted, so every consumer's `vendor:check` stops rather than shipping. |
 | `index.mjs` — the vendoring generator | 33 committed vendored copies across 8 consumers | the consumer's `@jfs/vendor-cli` **pin**, or a kit's own pin (a kit's vendor shim resolves the CLI from *inside* the kit) | yes, against `test/fixture-kit/` | the worst case in this repo: exit 0, a plausible file, a `ReferenceError` at load in a browser. `vendor:check` cannot see it, because regeneration repeats the bug. |
 | `module-graph/` — the buildless link gate | 5 suite files in 4 repos | the consumer's pin | yes, `test/module-graph.test.mjs` | red in those four repos' suites. |
@@ -116,10 +123,18 @@ else in the family. Counts verified by grep across the sibling checkouts on
 
 Three consequences to hold on to.
 
-- **A workflow edit needs no pin and no release.** It reaches every consumer
-  on the next run of whatever triggers it. There is no staging, no canary and
-  no rollback but a revert. The header comment on each of the four says to
-  treat edits like kit API changes; that is not politeness.
+- **A workflow edit needs a release, or it reaches nobody.** Since 0.23.0
+  every consumer calls the four workflows and the shared action at a release's
+  commit. `release-self.yml` tags only a version it has not tagged before, and
+  Dependabot's monthly `github-actions` entry proposes only releases, behind
+  the 7-day cooldown. So **any PR that changes a consumer-facing workflow or
+  action bumps the version** in the same PR. The version guard will not ask:
+  `.github` is left out of `version-guard-paths` on purpose, because every
+  Dependabot PR that rolls an action pin here would go red on it. The monitor
+  asks instead, once such a change has waited three days. A fix that cannot
+  wait for Dependabot is pinned by hand, one PR per consumer. There is still no
+  canary: the first run after a consumer's pin rolls is the test, and the
+  rollback is its old pin.
 - **Changing an input's DEFAULT retargets repos that never asked.**
   `family-ci.yml`'s `node-version` default and `kit-pin-bump.yml`'s both read
   `'22'`, and a caller that passes neither input rides them. This is also why
@@ -129,9 +144,14 @@ Three consequences to hold on to.
   other and at or above `engines.node`, but deliberately NOT to this repo's
   `.nvmrc`.
 - **A canonical-text edit and every consumer's re-sync are one piece of work,
-  in one session.** The gates read `main`, not the pin, so merging the text
-  here reddens the consumers immediately and the monthly bump is a backstop,
-  not the delivery. CLAUDE.md records this twice already.
+  in one session.** Since 0.23.0 the gates read the commit the consumer's
+  `uses:` pin names, not `main`, so merging the text here reddens nobody that
+  day. Each consumer goes red later, on the PR that rolls its pin, and that PR
+  stays open until the block is re-synced. The re-sync PR therefore moves the
+  `uses:` pins to the new release too: a block newer than the pin fails the
+  same check (measured 2026-12-25, today's block against 0.22.6's tooling). The
+  monthly bump is a backstop, not the delivery. CLAUDE.md records this twice
+  already.
 
 ## This repo's cross-file invariants
 
@@ -150,8 +170,11 @@ rows are the monthly sweep's work and the mechanization backlog.
 | The two reusable workflows' check steps must both export `GITHUB_TOKEN` | `family-ci.yml` "Run checks" ↔ `kit-pin-bump.yml` "Run the repo's CI checks against the bumped tree" | **`test/workflows.test.mjs`**, beside the comment in each | the exact five-week JFS-Sports outage: the same `check-command` passes in CI and dies in the bump on `fatal: could not read Username`. |
 | A caller's `workflows: [Test]` ↔ `test.yml`'s `name: Test` | `release-self.yml`, `dependabot-merge-self.yml` ↔ `test.yml` | **`test/workflows.test.mjs`** (here only; each consumer's pair is still prose) | the `workflow_run` trigger silently never fires: no releases, no Dependabot merges, no error. CLAUDE.md records that the name is `Test` in the kits, `Tests` in JFS-Sports and `CI` in the apps, so it cannot be defaulted. |
 | `npm test`'s named files ↔ `test/*.test.mjs` on disk | `package.json` ↔ `test/` | **`test/workflows.test.mjs`** | a test file that never runs, silently. |
-| A consumer bot PR labelled `hold` ↔ a `#<number>` naming it in that repo's MAINTENANCE.md, repo-specific half | the label on GitHub ↔ the consumer's `MAINTENANCE.md` (the deferred table the protocol's "hold it — visibly" asks for) | **`tools/family-liveness.mjs`, weekly** — an unbacked label is a finding, a missing or unreadable file is could-not-check; the rule itself by **`test/family-liveness.test.mjs`** | a label becomes a silent mute. The record is what makes a hold a decision rather than a way to stop hearing about a PR. |
-| A grouped Dependabot update carrying a direct production dependency waits for a session; an ungrouped one (a security update) and every development or `indirect` bump does not | `dependabot-merge.yml`'s merge step ↔ Dependabot's commit metadata (`dependency-type`, `dependency-group`) ↔ each consumer's `dependabot.yml` groups | **`test/dependabot-merge.test.mjs`** — the step's real script against a fake `gh`, each branch mutation-checked; the consumers' grouping is **prose only** (the canonical Dependencies text), except John's News, whose `scripts/drift.mjs` #9 holds its own | a production release auto-merges and deploys into the functions holding the keys (FAM-4) — or, if a consumer's dependabot.yml stops grouping minor/patch, production version updates arrive ungrouped and merge as if they were security updates. A held major that a session lands by hand is retargeted by Dependabot as a patch-titled, still-ungrouped PR; the step reads `update-type: version-update:semver-major` from the metadata so that one stays held too (the 2026-10-07 case in the test). |
+| A consumer bot PR labelled `hold` ↔ a `#<number>` naming it in that repo's MAINTENANCE.md, repo-specific half | the label on GitHub ↔ the consumer's `MAINTENANCE.md` (the deferred table the protocol's "hold it — visibly" asks for) | **`tools/family-liveness.mjs`, daily** — an unbacked label is a finding, a missing or unreadable file is could-not-check; the rule itself by **`test/family-liveness.test.mjs`** | a label becomes a silent mute. The record is what makes a hold a decision rather than a way to stop hearing about a PR. |
+| A grouped Dependabot update carrying a direct production dependency waits for a session; an ungrouped one (a security update) or an `indirect` one does not | `dependabot-merge.yml`'s merge step ↔ Dependabot's commit metadata (`dependency-type`, `dependency-group`) ↔ each consumer's `dependabot.yml` groups | **`test/dependabot-merge.test.mjs`** — the step's real script against a fake `gh`, each branch mutation-checked; the consumers' grouping is **prose only** (the canonical Dependencies text), except John's News, whose `scripts/drift.mjs` #9 holds its own | a production release auto-merges and deploys into the functions holding the keys (FAM-4) — or, if a consumer's dependabot.yml stops grouping minor/patch, production version updates arrive ungrouped and merge as if they were security updates. A held major that a session lands by hand is retargeted by Dependabot as a patch-titled, still-ungrouped PR; the step reads `update-type: version-update:semver-major` from the metadata so that one stays held too (the 2026-10-07 case in the test). |
+| A grouped development update waits too when its `package-lock.json` moves a production entry; a lockfile that cannot be read reds the run | `dependabot-merge.yml`'s merge step ↔ `package-lock.json` at the PR's merge base and head (0.24.1) | **`test/dependabot-merge.test.mjs`**, each branch mutation-checked | a package production installs is changed by a PR whose metadata names only development dependencies, and merges unread (John's News #132, market-monitor #512 and #519). |
+| The bump's nested `release.yml` pin ↔ the release its comment names, and that release's inputs and secrets | `kit-pin-bump.yml`'s `release` job ↔ this repo's tags on GitHub | **`test/workflows.test.mjs`**, over the network; "no such commit" and "could not ask" are different failures | a pin to a commit that does not exist, or a call that passes an input the pinned release does not declare: GitHub refuses the workflow, and every caller's monthly bump stops at once. |
+| The monitor's list of consumer-facing workflows ↔ the files with `workflow_call` | `tools/family-liveness.mjs` `CONSUMER_WORKFLOWS` ↔ `.github/workflows/` | **`test/family-liveness.test.mjs`** | a fifth reusable workflow could change and never be released, and the monitor would not count it. |
 | The 15-repo roster and the 5-kit package map in the monitor ↔ the real family | `tools/family-liveness.mjs` `REPOS`, `KIT_REPO_BY_PACKAGE` ↔ CLAUDE.md's "five kits / kit #6" count | **prose only** | a repo joins or leaves and the monitor never looks at it — the enumerated list is deliberate (reviewable in a diff), which means it is also forgettable. It happened: availability joined on 2026-10-16 and was added to `REPOS` only on 2026-11-06, after its kit-pin bump had failed on every run in between with nothing reporting it. |
 | README's numbered job list ↔ the six bins | `README.md` ↔ `package.json` `bin` | **`test/workflows.test.mjs`** (every bin named) | it had drifted: README said the package "owns five jobs" and named neither `jfs-sanitizer-policy-sync` nor `jfs-maintenance-sync`, and `package.json`'s `description` omitted the sanitizer-policy sync. Both fixed in the sweep. |
 
@@ -169,9 +192,11 @@ that exists, and the step shapes above. It cannot prove a workflow *runs*:
 | Thing | Belongs to | How it fails | What watches it today |
 | --- | --- | --- | --- |
 | The `FAMILY_READ_TOKEN` PAT | GitHub, and it expires | `tools/family-liveness.mjs` exits **2** (could-not-check), the run goes red and the issue body is prefixed with "The check could not complete" | the monitor itself — but only once it is running. Its own absence, or the workflow failing to start, is watched by nothing. Nothing in this repository can assert the secret exists. |
-| The 13 consumers' *push and PR* CI | each consumer | red `main`, red PRs, Dependabot merges blocked | **the monitor, weekly, once it has a token.** Since the sweep `family-liveness.mjs` reports the newest non-scheduled run of each workflow on every default branch when it is red, and every open bot PR that is red or conflicted — except one held on purpose (label `hold` plus a `#<number>` in that repo's MAINTENANCE.md), which it lists as held. A session's own red PR is still nobody's to notice, and a canonical-text edit here still reddens thirteen repos up to a week before the Monday run says so — the re-sync in the same session remains the real control. |
+| The 13 consumers' *push and PR* CI | each consumer | red `main`, red PRs, Dependabot merges blocked | **the monitor, daily.** Since the sweep `family-liveness.mjs` reports the newest non-scheduled run of each workflow on every default branch when it is red, and every open bot PR that is red or conflicted — except one held on purpose (label `hold` plus a `#<number>` in that repo's MAINTENANCE.md), which it lists as held. A session's own red PR is still nobody's to notice, and a canonical-text edit here still reddens each consumer when its pin rolls, up to a day before the daily run says so — the re-sync in the same session remains the real control. |
 | "Allow GitHub Actions to create and approve pull requests" in each consumer | a per-repo GitHub setting, in no file anywhere | the bump pushes `auto/kit-pin-bump` and cannot open a PR | the monitor's stranded-branch question — but only *after* a bump has already been stranded. In a repo whose pins never move there is no push, no stranded branch, and no signal at all. |
-| `peter-evans/create-pull-request`, SHA-pinned at `5f6978faf089d4d20b00c7766989d076bb2fc7f1` (v8.1.1) | a third party | its next major, or a moved tag on its account | Dependabot's monthly `github-actions` entry, and `test/workflows.test.mjs`, which refuses a third-party `uses:` that is not a full SHA with a `# vX.Y.Z` comment. The step's first execution after a bump is still twelve consumers' monthly run on the 2nd. |
+| Dependabot alerts and Dependabot security updates in each repo | two per-repo GitHub settings, in no file anywhere | an advisory raises no alert and no security PR; the first sign is a red audit gate, which stops every bot merge there. Found off in seven repos by the review of 2026-12-25; turning them on is the owner's | **the monitor, daily, since 0.24.1**, for alerts: a repo that has them off is a finding. **Unproven for the monitor's own token until its first run after 0.24.1.** GitHub's two answers were measured with a GitHub App's token, and `FAMILY_READ_TOKEN` is a personal one that had never asked. That first report must show `✗ off` for John-s-News, availability, news-kit, pwa-kit, Netlify-kit, fetch-kit and vendor-cli (less any switched on since). If they read `not off`, the monitor is blind to this with that token, which then needs Dependabot alerts: read. Nothing watches the second setting, so turn both on together. |
+| A workflow or action consumers call, changed here with no version bump | this repo | it merges green, is never tagged, and reaches nobody while reading as delivered | **the monitor, daily, since 0.24.1**: main against the newest `v` tag, a finding after three days. The bump's own nested `release.yml` pin does not count, since Dependabot rolls it after every release. |
+| `peter-evans/create-pull-request`, SHA-pinned at `5f6978faf089d4d20b00c7766989d076bb2fc7f1` (v8.1.1) | a third party | its next major, or a moved tag on its account | Dependabot's monthly `github-actions` entry, and `test/workflows.test.mjs`, which refuses a third-party `uses:` that is not a full SHA with a `# vX.Y.Z` comment. The step's first execution after a bump is still the consumers' monthly run on the 2nd, once their pin has rolled to the release carrying it. |
 | `esbuild`'s reprint | upstream | a version bump changes the BYTES of every narrowed vendored copy in eight consumers | Dependabot watches the version, and since 0.22.0 an `esbuild` minor/patch is a grouped production bump that waits for a session instead of auto-merging. **Nothing watches the output.** The 0.25.10 → 0.28.2 bump (#53) was auto-merged as a minor/patch group member and shipped with **no vendor-cli version bump at all**, because `version-guard-paths` does not include `package.json` — the session that merges the next one should bump the version by hand. |
 | GitHub Actions platform semantics | GitHub | this repo's design rests on five of them: a `GITHUB_TOKEN` push fires no workflows; `workflow_run` fires for any branch and for fork PRs; `setup-node` prefers a non-empty `node-version` over `node-version-file`; string `==` ignores case; in a reusable workflow the `github` context (so `github.workflow_sha`) is the CALLER's and the `job` context carries the CALLED workflow's `workflow_sha` (measured 2026-11-13 on FlightCheck run 43414050010 — it is what the tooling checkout reads, and `test/workflows.test.mjs` pins the shape) | nothing. Each is recorded in a comment beside the code that depends on it, which is the best available substitute. |
 | The npm registry and GitHub codeload for `github:` installs | third parties | every consumer's install fails loudly | nothing, and nothing needs to. |
@@ -190,9 +215,12 @@ repos.
   buys branch coverage for pushes that never become PRs. Worth knowing before
   reading the run count.
 - **The GitHub REST API budget of the monitor.** `family-liveness.mjs` makes
-  nine calls per repo (four runs lists — scheduled, then push, dispatch and
+  ten calls per repo (four runs lists — scheduled, then push, dispatch and
   `workflow_run` on the default branch — plus `auto/*` refs, open PRs,
-  `package.json`, the repo and its workflow inventory), two per open bot PR
+  `package.json`, the repo, its workflow inventory and its Dependabot alerts
+  switch), two more for this repo (its tags, and main against the newest) and
+  one per unreleased commit up to the first that changed a consumer-facing
+  file, two per open bot PR
   and per open non-draft PR anyone else opened (the ready check),
   one `MAINTENANCE.md` read per repo that has a `hold`-labelled bot PR (and
   none in any other; labels come on the PR list it already reads), ten for
@@ -247,7 +275,7 @@ audit file of its own, so its share is tracked here):
 | FAM-1 (d) | `auto-merge: false` for news-kit and pwa-kit (browser-shipped) in the eight apps | **closed by owner decision, 2026-11-01: not taken.** Auto-merge stays on for the news-kit and pwa-kit bumps in every app, so a kit change must still be safe to land unread in every consumer |
 | FAM-1 (e) | a diff tripwire in the bump: refuse a re-vendor that touches a sanitizer-policy region, adds `eval`/`Function`/`innerHTML`/`importScripts`, or grows past a size delta | open — the bump refuses only paths today: a patch touching `.github/` or `.claude/` is refused in `prepare` and again in the write job after `git apply` (2026-11-05) |
 | FAM-2 | pin consumers' `uses: …@main` and family-ci's tooling checkout to a tag or SHA, rolled by the bump or Dependabot | **done here, 0.23.0 (2026-11-13):** family-ci and the bump check this repo out at `job.workflow_sha`, GitHub's record of the commit it fetched the called workflow from (measured on FlightCheck run 43414050010: the `job` context carries the CALLED workflow's `workflow_sha` / `workflow_ref` / `workflow_repository` / `workflow_file_path`; `github.workflow_sha` is the caller's; the run API is refused under contents: read); the bump calls `land-bot-pr` from that checkout instead of `@main`, and its one nested call, `release.yml`, is a release-SHA pin Dependabot rolls. The consumer half — each caller's `uses:` moved to `@<sha> # vX.Y.Z` — lands one PR per repo in the same session; a caller still at `@main` gets the commit main resolved to and a `::warning::`. Proved in consumer run logs before the merge (the checkout step fetches the SHA; the proof step prints it). |
-| FAM-4 | production dependencies wait for a session; cooldown | **done here**, 0.22.0: `dependabot-merge.yml` holds grouped direct-production updates; cooldown and the production group are in this repo's dependabot.yml, and the consumers' were re-synced the same day |
+| FAM-4 | production dependencies wait for a session; cooldown | **done here**, 0.22.0: `dependabot-merge.yml` holds grouped direct-production updates, and since 0.24.1 a grouped development update whose lockfile moves a production entry; cooldown and the production group are in this repo's dependabot.yml, and the consumers' were re-synced the same day |
 
 **The service-worker convention changed under seven apps.** Since 0.22.0
 the canonical Service-worker-updates text names one mechanism — the waiting
@@ -329,8 +357,8 @@ here and there never will be.
   `package.json`. Both halves are needed. So is treating "the tag exists now"
   as success after a failed create: the goal is the tag, not the credit.
 - **`maintenance-check` defaults false while `claude-md-check` defaults
-  true.** Not an inconsistency. Both gates read `main`; the one whose file
-  some repos have not written yet must not redden them for it.
+  true.** Not an inconsistency. Both gates go red on an edit made here; the
+  one whose file some repos have not written yet must not redden them for it.
 - **`jfs-maintenance-sync` refuses to create `MAINTENANCE.md`.** Its twin
   happily appends to a CLAUDE.md that lacks a block. A file holding only the
   family block would pass the gate while documenting nothing — the hollow pass
@@ -352,12 +380,12 @@ here and there never will be.
 
 Fastest-resolving first.
 
-1. **A consumer went red right after something merged here.** Almost always
-   one of the two canonical-text gates. The consumer's failing step names
-   itself: *Check CLAUDE.md family conventions are in sync* or *Check
-   MAINTENANCE.md …*. Both read vendor-cli `main`, not the consumer's pin, so
-   the fix is to re-sync that repo now, not to wait for Monday. From the
-   consumer's root, against a checkout of this repo:
+1. **A consumer went red on the PR that rolls its vendor-cli pin.** Almost
+   always one of the two canonical-text gates. The consumer's failing step
+   names itself: *Check CLAUDE.md family conventions are in sync* or *Check
+   MAINTENANCE.md …*. Both read the vendor-cli commit the consumer's `uses:`
+   pin names, so the fix is to re-sync that repo on that PR's branch, against
+   a checkout of this repo at the pinned release. From the consumer's root:
 
    ```
    node /path/to/Vendor-cli/bin/claude-md-sync.mjs
@@ -441,6 +469,7 @@ Fastest-resolving first.
 
 | Date | Cadence | Outcome |
 | --- | --- | --- |
+| 2026-12-25 | Follow-up from the review of the 2026-12-24/25 changes, patch bump 0.24.0 → 0.24.1 | **The Dependabot merge retries a collision and reads the lockfile; the monitor asks two more questions.** (1) `dependabot-merge.yml` tries a merge again, at most four attempts 5 s apart and each with `--match-head-commit`, when GitHub answers "Base branch was modified": two merges collide when Dependabot's PRs go green together, and Weather #185, pwa-kit #66 and availability #17 had stood open and green since 1 December for that one refusal. Any other refusal still fails at once. (2) It holds a grouped development-only npm update whose `package-lock.json` moves a production entry between the PR's merge base and head, read through the API with no checkout, and names what moved in the log, the summary and the digest, which is posted again when the list changes under the same versions. Counted over every repo's main: of 54 such groups merged, three moved one (John's News #132, market-monitor #512 and #519), and 14 ungrouped updates did too, which still merge. A lockfile it cannot read reds the run: neither a merge nor a hold. The real step, replayed read-only on nine of the family's Dependabot PRs, holds market-monitor #519 and #512 and John's News #132 and #150, still holds Surf-Tracker #291 as a major, and merges the other four. (3) `family-liveness.mjs` reports a repo whose Dependabot alerts are off, and a workflow or action consumers call that main has changed and no release carries after three days (this repo only; the bump's own nested pin does not count). Run for real against the family: 88 findings, seven of them new and naming exactly the seven repos with alerts off, and nothing unreleased. That run used a GitHub App's token; what the monitor's own token is told is unproven until its first run after this (see "What nothing watches"). (4) The nested `release.yml` pin is held to the commit it names, over the network, and `release.yml` refuses a version of `undefined` or `null`. (5) The blast-radius section said a workflow edit "needs no pin and no release" and that the gates read `main`, both false since 0.23.0; corrected there, in the opening section, in the diagnosis ladder, in CLAUDE.md and in the comments of the reusable workflows that said the same. Every new test fails on the old code or on a mutation of the new. 315 → 345 tests, lint, actionlint 1.7.11 with shellcheck 0.11.0, both sync checks and the doc check clean. **Not done here:** switching alerts and security updates on in the seven repos is a setting, the owner's; each consumer gets the workflow half when its pins move to this release. |
 | 2026-11-14 | Family security hardening, wave 2, minor bump 0.23.0 → 0.24.0 | **`--format css --asset <file>`** in the vendoring CLI, so a kit can ship a stylesheet its consumers link from `'self'` instead of a runtime-injected `<style>` a strict CSP refuses (FAM-7; news-kit's river and source-menu CSS are the first). The asset is a plain lowercase `.css` name in the kit's directory, a regular file, listed in the kit's `files`; it is copied verbatim under a CSS provenance comment, and `--check` holds it like every other copy. 3 new tests (each fails on 0.23.0: the format did not exist); 315/315, lint clean. Consumers adopt it per app in wave 3. |
 | 2026-11-13 | Family security hardening, wave 1 (FAM-2, FAM-11, FAM-13 shape) | **The reusable workflows run this repo's code at the commit they were called at, so the consumers can be pinned (0.23.0).** `family-ci.yml`'s tooling checkout took no `ref` and the bump's write job called `land-bot-pr@main`, so a caller pinned to a release would have run an old workflow against main's tooling and handed its write token and the App key to main's action (JFS-Sports run 43338472557). Now a `tooling` step in each reads `job.workflow_sha` — GitHub's record of the commit it fetched the called workflow from; measured first on FlightCheck run 43414050010, where `github.workflow_sha` was the caller's, `github.job_workflow_sha` absent, the run API refused under contents: read, and `job.workflow_sha` the called commit (a first draft parsed the caller's `uses:` line instead) — checks this repo out there, and proves it in the log (`rev-parse HEAD` held to the commit); the bump calls the action from that checkout, excluded from the PR through `.git/info/exclude`; the one nested call, `release.yml`, is a release-SHA pin Dependabot rolls. Also: `permissions: {}` at the top of every workflow with each job's measured grants beside it; the self-callers gate their `workflow_run` jobs (Dependabot's run of this repo; a green non-PR run of this repo), the template every consumer carries; `npm ci --ignore-scripts` is the install default in both reusable workflows and in the bump's two re-installs; `audit` (whole tree) and `audit-signatures` (one retry) join family-ci as opt-in inputs and are on here; `package-lock.json` is committed (FAM-11) and `test.yml` installs from it; the whole-tree audit found four moderate `minimatch` advisories under eslint 10, closed with `overrides.minimatch: "^11.0.5"` (locked at 11.0.5, the newest release past the 7-day cooldown; the lint file set, a seeded violation and the suite are unchanged — see "What looks like cruft"). 307 → 312 tests; the new ones fail on the old files (no `ref`, `@main`, top-level grants, ungated self-callers). actionlint 1.7.11 with shellcheck 0.11.0 clean, one documented ignore for the local action path that exists only at run time. Proved on consumer scratch branches before the merge (run links in the PR). **Not done here:** the 14 consumer pin PRs (next, same session); the canonical texts are untouched, so no consumer is red for them. |
 | 2026-11-06 | Family audit follow-up | **The canonical protocol counts fifteen repos (0.22.7).** `family/maintenance.md`'s "Who watches the watchers" said fourteen; availability, added to the monitor in 0.22.6, now also carries a MAINTENANCE.md, so the canonical block is in fifteen repos and the two tool comments that count them (`tools/family-liveness.mjs`, `tools/maintenance-doc-check.mjs`) say so too. The canonical edit and the re-sync of every consumer are one piece of work, per "The canonical family-conventions text": every repo carrying the block is re-synced in the same session, most inside that repo's own audit-follow-up PR. `family/` and `tools/` are version-guarded: 0.22.6 → 0.22.7. |

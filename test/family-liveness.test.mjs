@@ -8,10 +8,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parse } from 'yaml';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, 'tools', 'family-liveness.mjs');
@@ -20,6 +21,7 @@ const {
   workflowInventory, judgedWorkflows, isHeldLabel, recordsPull, triageBotPulls, heldAcross, HOLD_LABEL,
   readyPulls, findingsFingerprint, READY_PR_HOURS,
   pinVerdict, pinLag, BUMP_WORKFLOW,
+  alertsVerdict, newestVersionTag, consumerFacing, CONSUMER_WORKFLOWS, UNRELEASED_WORKFLOW_DAYS,
 } =
   await import(pathToFileURL(SCRIPT));
 
@@ -170,8 +172,9 @@ test('--json with no token is machine-readably could-not-check, and still exits 
 // ---------------------------------------------------------------------------
 // The default branch and the open bot PRs — where a canonical-text edit in
 // THIS repo shows up first. Merging a change to family/family-conventions.md
-// reddens every consumer's next push and PR run at once (it has happened
-// twice, thirteen repos the second time), and none of that is a scheduled run.
+// reddens each consumer's push and PR runs as its pin rolls (every one at
+// once before the pins, thirteen repos one time), and none of that is a
+// scheduled run.
 
 const branchRun = (path, event, started, conclusion, status = 'completed') => ({
   ...run(path, path, started, conclusion, status),
@@ -403,7 +406,16 @@ globalThis.fetch = async (url) => {
   if (/\\/actions\\/workflows$/.test(p)) {
     return ok({ workflows: ['ci.yml', 'kit-pin-bump.yml', 'test.yml'].map((f) => ({ path: '.github/workflows/' + f, state: 'active' })) });
   }
+  // The newest release is main's head, so nothing waits for one.
+  if (/\\/git\\/matching-refs\\/tags\\//.test(p)) return ok([{ ref: 'refs/tags/v0.9.0' }, { ref: 'refs/tags/v0.24.0' }]);
+  if (/\\/vendor-cli\\/compare\\/v0\\.24\\.0\\.\\.\\.main$/.test(p)) return ok({ status: 'identical', commits: [], files: [] });
   if (/\\/git\\/matching-refs\\//.test(p)) return ok([]);
+  // What a token with no Dependabot-alerts permission is told of a repo whose
+  // alerts are ON (measured 2026-12-25). The ONE 403 that is an answer: a
+  // quiet family still exits 0 on it.
+  if (/\\/dependabot\\/alerts$/.test(p)) {
+    return new Response(JSON.stringify({ message: 'Resource not accessible by personal access token', status: '403' }), { status: 403 });
+  }
   if (/\\/pulls$/.test(p)) return ok([]);
   if (/\\/contents\\/package\\.json$/.test(p)) return new Response('{}', { status: 404 });
   if (/\\/branches\\//.test(p)) return ok({ commit: { sha } });
@@ -466,7 +478,10 @@ test('end to end: a red bot PR exits 1 even when it is a day old', () => {
     '/repos/jsvolos63/Weather/pulls/154': { body: { mergeable_state: 'clean' } },
     // The check-runs endpoint needs the Checks permission, which the
     // documented token scope does not grant: reading it would turn this repo
-    // into could-not-check (exit 2) instead of reporting the red PR.
+    // into could-not-check (exit 2) instead of reporting the red PR. Every
+    // call stays inside that scope, with one exception, the Dependabot alerts
+    // endpoint: GitHub refuses that one in two different sentences, and which
+    // one it uses is the answer (see the alerts tests below).
     '/repos/jsvolos63/Weather/commits/': { status: 403 },
     '/repos/jsvolos63/Weather/actions/runs?head_sha=': {
       body: { workflow_runs: [{ ...branchRun('ci.yml', 'pull_request', '2026-09-22T10:00:00Z', 'failure'), name: 'CI' }] },
@@ -1066,4 +1081,203 @@ test('end to end: the issue body carries a fingerprint that the ages in the find
   assert.match(a.stdout, /\| Weather \|.*\| #479 \|/);
   const quiet = runStubbed({}, ['--markdown']);
   assert.notEqual(fp(quiet.stdout), fp(a.stdout));
+});
+
+// ---------------------------------------------------------------------------
+// Question 5: are any repo's Dependabot alerts switched off? Seven were
+// (2026-12-25), and nothing said so. The token has no permission to read
+// alerts and is not asked to: with the same token GitHub answered 403 for all
+// fifteen repos, "Dependabot alerts are disabled for this repository." for
+// exactly the seven, "Resource not accessible by integration" for the rest.
+
+const alertsAt = (repo, status, message) => ({ [`/repos/jsvolos63/${repo}/dependabot/alerts`]: { status, body: message ? { message, status: String(status) } : [] } });
+const ALERTS_OFF = 'Dependabot alerts are disabled for this repository.';
+
+test('one refusal of the alerts endpoint says off, the other says not off, and nothing else is an answer', () => {
+  assert.equal(alertsVerdict(200), 'on');
+  assert.equal(alertsVerdict(403, ALERTS_OFF), 'off');
+  assert.equal(alertsVerdict(403, 'Resource not accessible by integration'), 'not-off');
+  assert.equal(alertsVerdict(403, 'Resource not accessible by personal access token'), 'not-off');
+  for (const [status, message] of [
+    [403, 'API rate limit exceeded for user ID 1.'], [403, ''], [401, 'Bad credentials'], [404, 'Not Found'], [500, ''],
+    [404, 'Resource not accessible by integration'],
+  ]) assert.equal(alertsVerdict(status, message), null, `${status} ${message}`);
+});
+
+test('end to end: a repo with its alerts off is a finding, one the token may not read is not', () => {
+  const res = runStubbed({ ...alertsAt('news-kit', 403, ALERTS_OFF), ...alertsAt('Weather', 200) });
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  const out = JSON.parse(res.stdout);
+  assert.deepEqual(out.findingKeys, ['news-kit|alerts-off']);
+  assert.match(out.findings[0], /^news-kit: Dependabot alerts are switched OFF/);
+  assert.deepEqual(out.unchecked, []);
+  const state = (repo) => out.repos.find((r) => r.repo === repo).alerts;
+  assert.deepEqual([state('news-kit'), state('Weather'), state('pwa-kit')], ['off', 'on', 'not-off']);
+  // Asked once per repo, of every repo.
+  assert.equal(res.requests.filter((r) => r.endsWith('/dependabot/alerts?per_page=1')).length, out.repos.length);
+
+  const md = runStubbed({ ...alertsAt('news-kit', 403, ALERTS_OFF), ...alertsAt('Weather', 200) }, ['--markdown']).stdout;
+  assert.match(md, /\| Dependabot alerts \| unreleased workflows \|\n/);
+  assert.match(md, /^\| news-kit \|.*\| ✗ off \| — \|$/m);
+  assert.match(md, /^\| Weather \|.*\| on \| — \|$/m);
+  assert.match(md, /^\| pwa-kit \|.*\| not off \| — \|$/m);
+  assert.match(md, /`not off` under Dependabot alerts: the token may not read the alerts/, 'what it could not see is said');
+});
+
+test('end to end: any other failure of the alerts endpoint is could-not-check, and costs no other question', () => {
+  for (const [status, message] of [[403, 'API rate limit exceeded'], [404, 'Not Found'], [500, '']]) {
+    const res = runStubbed({ ...RED_MAIN, ...alertsAt('Weather', status, message) });
+    assert.equal(res.status, 2, res.stdout + res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.unchecked.length, 1, out.unchecked.join('\n'));
+    // With GitHub's own words: this question is decided by its sentences.
+    assert.ok(out.unchecked[0].endsWith(message ? `: HTTP ${status} (${message})` : `: HTTP ${status}`), out.unchecked[0]);
+    assert.match(out.unchecked[0], /^Weather: Dependabot alerts: /);
+    assert.deepEqual(out.findingKeys, ['Weather|red-on-default|ci.yml|failure']);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Question 6: a workflow consumers call, changed here and never released.
+// Every consumer pins a release (since 2026-11-13), .github/ is outside the
+// version guard on purpose, and only a new version is tagged — so a merged
+// workflow fix with no version bump reaches nobody.
+
+test('the consumer-facing workflow list is exactly the reusable workflows on disk', () => {
+  const dir = join(ROOT, '.github', 'workflows');
+  // `on:` may be one name, a list of names or a mapping.
+  const events = (on) => (typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {}));
+  const reusable = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))
+    .filter((f) => events(parse(readFileSync(join(dir, f), 'utf8')).on).includes('workflow_call'))
+    .map((f) => `.github/workflows/${f}`).sort();
+  assert.ok(reusable.length >= 4, reusable.join(', '));
+  assert.deepEqual([...CONSUMER_WORKFLOWS].sort(), reusable);
+});
+
+test('the newest tag is the highest version, not the last in the list', () => {
+  const refs = (...names) => names.map((n) => ({ ref: `refs/tags/${n}` }));
+  assert.equal(newestVersionTag(refs('v0.10.0', 'v0.24.0', 'v0.9.0')), 'v0.24.0');
+  assert.equal(newestVersionTag(refs('v1.0.0', 'v0.24.10', 'v0.24.9')), 'v1.0.0');
+  assert.equal(newestVersionTag(refs('v0.24.10', 'v0.24.9')), 'v0.24.10');
+  assert.equal(newestVersionTag(refs('v9.0.0-rc.1', 'version-2', 'v0.1.0')), 'v0.1.0', 'only a plain vX.Y.Z is a release');
+  assert.equal(newestVersionTag([]), null);
+});
+
+const PIN_LINE = (sha, v) => `    uses: jsvolos63/vendor-cli/.github/workflows/release.yml@${sha.repeat(40)} # v${v}`;
+const PIN_PATCH = `@@ -631,7 +631,7 @@ jobs:\n       contents: write\n-${PIN_LINE('4', '0.22.7')}\n+${PIN_LINE('f', '0.24.0')}\n     with:`;
+
+test('only what a consumer calls counts, and the bump\'s own rolling release pin does not', () => {
+  const f = (filename, patch = '@@ -1 +1 @@\n-a\n+b') => ({ filename, patch });
+  assert.deepEqual(consumerFacing([
+    f('.github/workflows/test.yml'), f('.github/workflows/release-self.yml'), f('.github/workflows/family-liveness.yml'),
+    f('.github/dependabot.yml'), f('index.mjs'), f('package-lock.json'), f('.github/workflows/kit-pin-bump.yml', PIN_PATCH),
+  ]), []);
+  assert.deepEqual(consumerFacing([
+    f('.github/workflows/release.yml'), f('.github/actions/land-bot-pr/action.yml'), f('.github/actions/new-one/run.sh'),
+  ]), ['.github/workflows/release.yml', '.github/actions/land-bot-pr/action.yml', '.github/actions/new-one/run.sh']);
+  const KPB = '.github/workflows/kit-pin-bump.yml';
+  assert.deepEqual(consumerFacing([f(KPB, `${PIN_PATCH}\n+      extra: true`)]), [KPB], 'the pin and something else is something else');
+  assert.deepEqual(consumerFacing([f(KPB, PIN_PATCH.replace('release.yml@f', 'family-ci.yml@f'))]), [KPB]);
+  assert.deepEqual(consumerFacing([{ filename: KPB }]), [KPB], 'no patch to read is no reason to ignore it');
+  assert.deepEqual(consumerFacing([f('.github/workflows/release.yml', PIN_PATCH)]), ['.github/workflows/release.yml'], 'the exception is that file\'s alone');
+});
+
+const VC = '/repos/jsvolos63/vendor-cli';
+const DMERGE = '.github/workflows/dependabot-merge.yml';
+/** vendor-cli with unreleased commits, oldest first: [ageDays, files]. `net`
+ *  is what the compare payload lists: each file once. */
+function unreleased(commits, net = [...new Map(commits.flatMap(([, files]) => files.map((f) => [f.filename, f]))).values()]) {
+  const sha = (i) => String(i + 1).repeat(40);
+  return {
+    [`${VC}/compare/v0.24.0...main`]: { body: { status: 'ahead', files: net, commits: commits.map((_, i) => ({ sha: sha(i) })) } },
+    ...Object.fromEntries(commits.map(([age, files], i) => [`${VC}/commits/${sha(i)}`, {
+      body: { sha: sha(i), files, commit: { committer: { date: new Date(Date.now() - age * 86_400_000).toISOString() } } },
+    }])),
+  };
+}
+const edit = (filename, patch = '@@ -1 +1 @@\n-a\n+b') => ({ filename, patch });
+
+test('end to end: a workflow change older than three days with no release is a finding, by its oldest commit', () => {
+  const res = runStubbed(unreleased([
+    [30, [edit('.github/workflows/test.yml')]],
+    [20, [edit('.github/workflows/kit-pin-bump.yml', PIN_PATCH), edit('package-lock.json')]],
+    [5, [edit(DMERGE)]],
+    [1, [edit(DMERGE), edit('.github/actions/land-bot-pr/action.yml')]],
+  ]));
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  const out = JSON.parse(res.stdout);
+  // test.yml is nobody else's and the self-pin rolls by itself: neither is
+  // named (and neither starts the clock: the next test).
+  assert.deepEqual(out.findingKeys, ['vendor-cli|unreleased|dependabot-merge.yml,.github/actions/land-bot-pr/action.yml']);
+  assert.match(out.findings[0], /^vendor-cli: `dependabot-merge\.yml`, `\.github\/actions\/land-bot-pr\/action\.yml` changed on main, the oldest change 5d ago, and v0\.24\.0 is still the newest release/);
+  // Read commit by commit only as far as the first that answers.
+  assert.deepEqual(res.requests.filter((r) => r.startsWith(`${VC}/commits/`)).length, 3);
+});
+
+test('end to end: the clock starts at the oldest commit that changed a file still unreleased, and at no other', () => {
+  const KPB = '.github/workflows/kit-pin-bump.yml';
+  // Dependabot rolled the self-pin long ago; the real edit of that file is new.
+  const pinFirst = runStubbed(unreleased([[40, [edit(KPB, PIN_PATCH)]], [1, [edit(KPB)]]]));
+  assert.equal(pinFirst.status, 0, pinFirst.stdout + pinFirst.stderr);
+  // release.yml was changed and changed back; dependabot-merge.yml is new.
+  const taken = edit('.github/workflows/release.yml');
+  const takenBack = runStubbed(unreleased([[40, [taken]], [39, [taken]], [1, [edit(DMERGE)]]], [edit(DMERGE)]));
+  assert.equal(takenBack.status, 0, takenBack.stdout + takenBack.stderr);
+  // A file that differs and that no listed commit changed has no age, which
+  // is a failure to look and not a young change.
+  const nobody = runStubbed(unreleased([[9, [edit('index.mjs')]]], [edit(DMERGE)]));
+  assert.equal(nobody.status, 2, nobody.stdout + nobody.stderr);
+  assert.match(JSON.parse(nobody.stdout).unchecked[0], /^vendor-cli: unreleased workflows: .*no commit since it changed them$/);
+});
+
+test('end to end: the same change under three days old is in the table and not a finding', () => {
+  assert.equal(UNRELEASED_WORKFLOW_DAYS, 3);
+  const fresh = unreleased([[2.9, [edit(DMERGE)]]]);
+  const res = runStubbed(fresh);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const md = runStubbed(fresh, ['--markdown']).stdout;
+  assert.match(md, /^\| vendor-cli \|.*\| dependabot-merge\.yml \|$/m);
+  // The healthy sentence above that row must not deny it.
+  for (const text of [md, runStubbed(fresh, []).stdout]) {
+    assert.match(text, /no workflow change here has waited more than 3 days for a release\./);
+    assert.doesNotMatch(text, /no workflow change( here is)? waiting for a release/);
+  }
+  assert.equal(runStubbed(unreleased([[3.1, [edit(DMERGE)]]])).status, 1);
+});
+
+test('end to end: main ahead of the release by its own pin alone asks for nothing (main at a080e9b)', () => {
+  const res = runStubbed(unreleased([
+    [40, [edit('package-lock.json')]],
+    [40, [edit('package.json'), edit('package-lock.json')]],
+    [40, [edit('.github/workflows/kit-pin-bump.yml', PIN_PATCH)]],
+  ]));
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.requests.filter((r) => r.startsWith(`${VC}/commits/`)).length, 0, 'and costs no per-commit read');
+  // A change taken back before the release is not in the net difference.
+  assert.equal(runStubbed(unreleased([[9, [edit(DMERGE)]], [8, [edit(DMERGE)]]], [])).status, 0);
+});
+
+test('end to end: question 6 is asked of vendor-cli alone, and a failure to read it is could-not-check', () => {
+  const quiet = runStubbed({});
+  assert.deepEqual(quiet.requests.filter((r) => /matching-refs\/tags|\/compare\//.test(r)), [`${VC}/git/matching-refs/tags/v`, `${VC}/compare/v0.24.0...main`]);
+  for (const broken of [
+    { [`${VC}/git/matching-refs/tags/v`]: { body: [] } },
+    { [`${VC}/compare/`]: { status: 500 } },
+    { [`${VC}/commits/`]: { status: 403 }, ...unreleased([[5, [edit(DMERGE)]]]) },
+  ]) {
+    const res = runStubbed(broken);
+    assert.equal(res.status, 2, res.stdout + res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.unchecked.length, 1);
+    assert.match(out.unchecked[0], /^vendor-cli: unreleased workflows: /);
+  }
+});
+
+test('end to end: the two new findings move the fingerprint once, and their ages do not', () => {
+  const fp = (o) => JSON.parse(runStubbed(o).stdout).fingerprint;
+  const at = (age) => fp(unreleased([[age, [edit(DMERGE)]]]));
+  assert.equal(at(5), at(12));
+  assert.notEqual(at(5), fp({}));
+  assert.notEqual(fp(alertsAt('news-kit', 403, ALERTS_OFF)), fp({}));
+  assert.notEqual(fp(alertsAt('news-kit', 403, ALERTS_OFF)), fp(alertsAt('pwa-kit', 403, ALERTS_OFF)));
 });
