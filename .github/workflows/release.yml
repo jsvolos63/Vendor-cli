@@ -45,8 +45,8 @@
 # that way, and every single one was a Monday `Bump @jfs kit pins` merge —
 # Weather 6, Art-Gallery- 3, John's News 2, market-monitor 2, Surf-Tracker 2.
 #
-# Edits here land in every consumer's next release — treat them like kit API
-# changes.
+# Treat edits here like kit API changes. A consumer runs one once this repo has
+# released it (bump the version) and Dependabot has rolled that repo's pin.
 
 name: Release (reusable)
 
@@ -150,9 +150,12 @@ jobs:
           # spliced into a JS string), and the version is held to the same
           # character set the stamper's VERSION_RE allows before it is used
           # as a tag or handed to gh, where a leading '-' would read as a flag.
+          # `undefined` and `null` are what node prints for a file with no
+          # version (BearsMockDraft's package.json has none), or a null one:
+          # both fit the character set, and would be tagged `vundefined`.
           VERSION=$(node -p "JSON.parse(require('fs').readFileSync(process.env.VERSION_FILE, 'utf8')).version")
           case "$VERSION" in
-            ''|-*|*[!A-Za-z0-9._-]*)
+            ''|undefined|null|-*|*[!A-Za-z0-9._-]*)
               echo "::error::refusing to tag suspicious version '$VERSION' from $VERSION_FILE"
               exit 1;;
           esac

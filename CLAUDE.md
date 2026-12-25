@@ -9,7 +9,7 @@ synchronizers (`jfs-claude-md-sync` for CLAUDE.md's family conventions,
 consumers used to each hand-roll. It also hosts the family's own monitoring —
 see "Who watches the watchers" below. Every consuming repo's `vendor:sync` /
 `vendor:check` / `version:stamp` script runs a bin from here, so a breaking
-change lands in every app's CI at once.
+change lands in every app's CI as the monthly bump moves its pin.
 
 ## Family CI (`.github/workflows/family-ci.yml`)
 
@@ -293,6 +293,12 @@ of this repo, and Dependabot's `github-actions` entry rolls it like any other
 pin. A change to `release.yml` therefore reaches the bump's tagging one
 release later — the pin lags on purpose, and `test/workflows.test.mjs` holds
 it as the only `jsvolos63/vendor-cli/…@` reference in this repo's workflows.
+Since 0.24.1 the same suite asks GitHub for the commit the pin names: it must
+exist, be what the version in the comment tags, and carry a `release.yml` that
+declares every input and secret the call passes and requires none it omits. A
+wrong pin used to pass, and would have stopped every caller's monthly bump. It
+is the one test here that needs the network, and it fails when it cannot ask,
+in different words from "no such commit".
 
 Since 2026-11-13 every install the bump runs is `--ignore-scripts` by default
 (`install-command`, and the re-installs inside `vendor-sync-command` and
@@ -492,7 +498,16 @@ Four details worth not undoing:
   the create, so a failed `gh release create` re-checks and treats "it exists
   now" as success. The goal is that the tag exists, not that this run made it.
 
-Edits land in every consumer's next release — treat them like kit API changes.
+A version of `undefined` or `null` is refused beside an empty one (0.24.1):
+that is what node prints for a file with no version field, and
+`vundefined` would have been tagged.
+
+Treat edits like kit API changes. One reaches a consumer when this repo
+releases it and that consumer's pin rolls, so **any PR here that changes a
+reusable workflow or a shared action bumps the version**; without a new version
+nothing is tagged and the edit reaches nobody. The version guard does not ask
+for it (`.github` is not in `version-guard-paths`, or every Dependabot action
+pin would go red); the monitor's sixth question does.
 
 ## Dependabot merge (`.github/workflows/dependabot-merge.yml`)
 
@@ -526,19 +541,49 @@ line first in its own caller, and FAM-4's recommended fix has the same shape.
 readable metadata is. `test/dependabot-merge.test.mjs` runs the workflow's
 real script against a fake `gh` and holds every one of those branches.
 
+**A grouped development update is held too when its lockfile moves a
+production entry** (since 0.24.1). The rule above reads names, and the names
+are only what Dependabot set out to bump; one lockfile serves both trees. The
+workflow's premise was that development dependencies never reach production.
+Three of the 54 development groups the family had merged by 2026-12-25 moved a
+package that production installs: John's News #132 merged a new `linkedom`,
+which its article extractor also needs, 57 seconds after it opened, and
+market-monitor #512 and #519 moved `tldts-core`. So for an npm group whose
+every `dependency-type` is `direct:development`, the step reads
+`package-lock.json` at the PR's merge base (from the compare endpoint, not
+current main) and at its head, through the API with the raw media type, and
+compares the entries of `packages` that do not say `"dev": true`. One added,
+removed, crossed between the trees, or with another version, tarball or
+integrity holds the PR, named in the log, the step summary and the digest. The
+job still has no checkout. A repo with no lockfile (Weather) has nothing to
+compare and merges. A lockfile that cannot be read or parsed makes a **red
+run**, not a hold and never a merge: it says nothing about the PR, and
+re-running the job settles a one-off API error. Ungrouped PRs are not asked,
+on purpose: fourteen of them moved production entries over the same time, and
+a security update should land.
+
+**A merge refused because the base moved is retried, up to four attempts five
+seconds apart** (since 0.24.1), each with `--match-head-commit`. Dependabot
+opens one PR per workflow path, their CI finishes seconds apart, and GitHub
+refuses the second merge with "Base branch was modified. Review and try the
+merge again." Weather #185, pwa-kit #66 and availability #17 stood open and
+green from 1 to 25 December for that one refusal. Any other refusal still
+fails at the first attempt.
+
 **A held npm PR gets a review digest** (since 2026-11-02). The merge step
-records why it held (`held` = production / major / unreadable) and a second
-step comments once on the PR with what a reviewer checks first, per package:
-the release's age, install-time scripts (new ones flagged), maintainer
-changes, dependencies added or dropped. Before it, the only signal was a step
+records why it held (`held` = production / transitive-production / major /
+unreadable) and a second step comments once on the PR with what a reviewer
+checks first, per package: the release's age, install-time scripts (new ones
+flagged), maintainer changes, dependencies added or dropped. Before it, the only signal was a step
 summary nobody reads, and on 2026-11-01 three held production PRs were merged
 in fifteen seconds with no review recorded. It reads registry metadata only
 (`npm view` runs no package code), validates every name and version from
 Dependabot's text before passing it as an argument with no shell, wraps names
 in code spans (a bare `@netlify/blobs` would mention a team) and posts no
 maintainer email. It is `continue-on-error`, and a marker naming the version
-set keeps a rebase from posting twice. The same suite runs it against a fake
-`gh` and `npm`.
+set, with a hash of the production entries that moved when the hold is about
+those, keeps a rebase that changes neither from posting twice. The same suite
+runs it against a fake `gh` and `npm`.
 
 **The merge is made as the family App where the repo holds its two secrets**
 (since 0.22.5). Branch protection has refused every merge the default token
@@ -618,11 +663,12 @@ Two family-CI steps enforce it, both behind ONE opt-in input,
   that are not files, and a check with false positives gets disabled.
 
 `maintenance-check` defaults **false**, unlike `claude-md-check`'s true, for the
-reason spelled out under "The canonical family-conventions text" below: these
-gates run against vendor-cli MAIN rather than the consumer's pin, so the moment
-the canonical text changes here, every opted-in consumer goes red until it
-re-syncs. A repo opts in in the same PR that adds its `MAINTENANCE.md`, and a
-repo joining the family is never instantly red for a file it has not written.
+reason spelled out under "The canonical family-conventions text" below: once
+the canonical text changes here, every opted-in consumer goes red as its
+`uses:` pin rolls to that release, until it re-syncs. (Until 2026-11-13 the
+gates read vendor-cli's main, and it was every consumer the same day.) A repo
+opts in in the same PR that adds its `MAINTENANCE.md`, and a repo joining the
+family is never instantly red for a file it has not written.
 The same rule applies to editing `family/maintenance.md`: the edit and the
 re-sync of every consumer are ONE piece of work, in the same session.
 
@@ -669,10 +715,25 @@ branch newer than its last scheduled run decides instead — it is the same
 automation run by hand, and without it JFS-Sports' 2026-09-21 failure was
 still reported on 09-28 after a green dispatch on 09-22 had fixed it. Beside the first question it asks whether the
 newest non-scheduled run of any workflow on each default branch is red —
-the failure a canonical-text edit HERE causes, thirteen consumers red on push
-and PR CI at once, none of it a scheduled run — and whether GitHub has
+the failure a canonical-text edit HERE causes, consumer after consumer red on
+push and PR CI as its pin rolls (thirteen at once, before the pins), none of
+it a scheduled run — and whether GitHub has
 disabled a workflow for inactivity, since a disabled cron's last run reads
 green for ever.
+
+**Two more questions since 0.24.1**, both from the 2026-12-25 review. Are any
+repo's Dependabot alerts switched off (`alertsVerdict`)? Seven were, so an
+advisory in those trees raised no security PR, and five of the seven had no
+green CI run from 1 to 24 December, when a session moved the packages their
+audit gate was red on. And, in this repo alone, has a reusable workflow or a
+shared action changed on main and waited more than three days for a release
+(`unreleasedWorkflows`)? Consumers pin a release, so such a change reaches
+nobody while reading as delivered. It compares main with the highest `v` tag
+and counts only what consumers call: `CONSUMER_WORKFLOWS`, which the suite
+holds to the files on disk, and `.github/actions/`. A `kit-pin-bump.yml` whose
+only difference is its own nested `release.yml` pin does not count, because
+Dependabot rolls that line after every release and would ask for another one
+for ever.
 
 **A bot PR held on purpose is listed, not reported — on a label AND a
 record.** Some bot PRs stay open by decision: a major the protocol's triage
@@ -720,7 +781,17 @@ Six properties not to undo:
   workflow runs on its head commit, not from the check-runs endpoint, which a
   fine-grained token reads only with the Checks permission — a 403 there would
   have made every repo with an open bot PR could-not-check.
-  `test/family-liveness.test.mjs` stubs that endpoint to 403 to hold it.
+  `test/family-liveness.test.mjs` stubs that endpoint to 403 to hold it. The
+  one exception is the Dependabot alerts endpoint, whose permission the token
+  does not have and is not asked for: with a GitHub App's token, GitHub
+  answered "Dependabot alerts are disabled for this repository." for exactly
+  the seven repos with alerts off and "Resource not accessible" for the eight
+  with them on (2026-12-25). The second is read as "not disabled, as far as
+  this token can see": not a finding, not could-not-check, and `not off`
+  rather than `on` in the table. Any other failure there is could-not-check.
+  The monitor's own personal token had not asked by then: MAINTENANCE.md,
+  "What nothing watches", says what its first report must show before
+  `not off` can be believed.
 - **It never judges its own workflow.** Its run goes red on every finding and
   every could-not-check, so reading `family-liveness.yml`'s runs here would
   latch it: one bad Monday reddens the run, the next Monday reports that red
@@ -799,8 +870,11 @@ ONE piece of work, in the same session: merge the vendor-cli change, then
 in each consumer run
 `node <vendor-cli checkout>/bin/claude-md-sync.mjs` and
 `node <vendor-cli checkout>/bin/maintenance-sync.mjs` from the repo root
-(each syncs the CWD's file), open the PR, dispatch CI, merge. Docs only, so
-no consumer version bump.
+(each syncs the CWD's file), and in the same PR move that repo's `uses:`
+pins to the release that carries the edit: the gate reads the pinned commit,
+so a block newer than the pin fails it just as an older one does (checked
+2026-12-25). Open the PR, dispatch CI, merge. Docs only, so no consumer version
+bump.
 
 ## The canonical sanitizer policy
 

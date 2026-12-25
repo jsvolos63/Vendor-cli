@@ -32,16 +32,19 @@
 // different mechanism. A fix is not a monitor.
 //
 // So this asks the four questions the family maintenance protocol's weekly
-// cadence asks, mechanically, across every repo at once:
+// cadence asks, mechanically, across every repo at once, and two more (5 and
+// 6) that the 2026-12-25 review found nobody asking:
 //
 //   1. Did each repo's last SCHEDULED run of each workflow succeed? (Not "is
 //      main green" — a scheduled run fails on its own page. A dispatch of the
 //      same workflow on the default branch, newer than that run, decides
 //      instead: it is the same automation run by hand.) And, beside it,
 //      is the newest non-scheduled run of any workflow on the default branch
-//      red? That second half is the failure THIS repo causes: an edit to a
-//      canonical text here reddens every consumer's push and PR CI at once,
-//      and a monitor that read only scheduled runs could not see it.
+//      red? That second half is the failure THIS repo causes: a release here
+//      with an edited canonical text reddens each consumer's CI as its
+//      `uses:` pin rolls (every consumer at once, before the pins of
+//      2026-11-13), and a monitor that read only scheduled runs could not
+//      see it.
 //   2. Is there a stranded `auto/*` branch: commits pushed, no pull request?
 //   3. Are the @jfs/* pins actually current against each kit's default branch?
 //      Judged against the repo's own last bump, not a commit count: a pin is
@@ -56,6 +59,15 @@
 //      still open (readyPulls)? That is finished work nobody landed: a
 //      session that ended before its merge (market-monitor #479, three days,
 //      2026-11-02 to 11-05), or a bot PR whose own merge was refused.
+//   5. Are any repo's Dependabot alerts switched off (alertsState)? With them
+//      off a new advisory gets no security PR: seven repos had them off, and
+//      five of those had no green CI run from 1 to 24 December, when a session
+//      moved the packages their audit gate was red on.
+//   6. In vendor-cli alone: has a workflow or action consumers call through a
+//      pin been changed on main, and not released, for over
+//      UNRELEASED_WORKFLOW_DAYS (unreleasedWorkflows)? Every consumer pins a
+//      release, so a change merged with no version bump reaches nobody, and
+//      reads as delivered.
 //
 // It runs daily, and the report ends in a fingerprint of its findings
 // (findingsFingerprint: stable keys, not the wording, which carries ages), so
@@ -87,7 +99,9 @@
 // -----------------------------------------
 //   0  healthy: every automation's last scheduled run succeeded, no default
 //      branch is red, no bot PR is stale, red or conflicted (a HELD one, with
-//      its record, is listed rather than counted), nothing stranded
+//      its record, is listed rather than counted), nothing stranded, no
+//      repo's alerts known to be off, no workflow change that has waited more
+//      than UNRELEASED_WORKFLOW_DAYS for a release
 //   1  something needs a session
 //   2  COULD NOT CHECK (no token, insufficient scope, API or network failure)
 //
@@ -106,6 +120,21 @@
 // pull-requests). A repo-scoped GITHUB_TOKEN cannot see its siblings, so this
 // is the one job in the family that needs a PAT; without one it exits 2 rather
 // than reporting a comfortable nothing.
+//
+// EVERY CALL STAYS INSIDE THAT SCOPE, so a 403 is a failure to look, exit 2.
+// The one exception is question 5's endpoint, whose permission (Dependabot
+// alerts: read) the token is not asked for, because GitHub's refusal still
+// answers the question. Measured 2026-12-25 with a GitHub App's token without
+// the permission, all fifteen repos: "Dependabot alerts are disabled for this
+// repository." for exactly the seven with alerts off, "Resource not
+// accessible by integration" for the eight with them on. So that second 403
+// is read as "not disabled, as far as this token can see": no finding, no
+// could-not-check, and `not off` in the table, never `on`. Any other failure
+// there is could-not-check like the rest. FAMILY_READ_TOKEN is a personal
+// token and had not asked this endpoint when that was measured: were GitHub to
+// refuse it before looking at the switch, every repo would read `not off` and
+// none would ever be a finding (MAINTENANCE.md, "What nothing watches", says
+// what the first report must show).
 
 // A sibling tool, not a dependency: the one definition of MAINTENANCE.md's
 // repo-specific half, and of "was this file run as the script". It imports
@@ -162,6 +191,21 @@ const STALE_PR_DAYS = 7;
 // way, 2026-11-02 to 11-05, with the owner's decision already made).
 export const READY_PR_HOURS = 24;
 
+// What a consumer calls through a pinned `uses:`: the reusable workflows (the
+// ones with `workflow_call`; test/family-liveness.test.mjs holds this list to
+// the files on disk) and every shared action. This repo's own test.yml, its
+// self-callers and its dependabot.yml reach nobody else.
+export const CONSUMER_WORKFLOWS = [
+  '.github/workflows/dependabot-merge.yml',
+  '.github/workflows/family-ci.yml',
+  '.github/workflows/kit-pin-bump.yml',
+  '.github/workflows/release.yml',
+];
+const CONSUMER_ACTIONS = '.github/actions/';
+
+// How long a change to one of those may wait on main for a release.
+export const UNRELEASED_WORKFLOW_DAYS = 3;
+
 // The label a session puts on a bot PR it is holding on purpose. It mutes
 // nothing by itself: see isHeldLabel / recordsPull / triageBotPulls.
 export const HOLD_LABEL = 'hold';
@@ -184,10 +228,9 @@ const days = (iso) => (NOW - Date.parse(iso)) / 86_400_000;
 
 class CouldNotCheck extends Error {}
 
-async function api(path, { allow404 = false } = {}) {
-  let res;
+async function request(path) {
   try {
-    res = await fetch(`https://api.github.com${path}`, {
+    return await fetch(`https://api.github.com${path}`, {
       headers: {
         accept: 'application/vnd.github+json',
         authorization: `Bearer ${TOKEN}`,
@@ -201,6 +244,10 @@ async function api(path, { allow404 = false } = {}) {
     // failure to observe it, which is a different exit code.
     throw new CouldNotCheck(`${path}: ${e.name === 'TimeoutError' ? 'timed out' : e.message}`);
   }
+}
+
+async function api(path, { allow404 = false } = {}) {
+  const res = await request(path);
   if (res.status === 404 && allow404) return null;
   if (res.status === 401 || res.status === 403) {
     throw new CouldNotCheck(
@@ -611,6 +658,78 @@ async function lagOfPin(kit, sha, headSha) {
   return pinLag(await api(`/repos/${OWNER}/${kit}/compare/${sha}...${headSha}`, { allow404: true }));
 }
 
+/** What one answer of the Dependabot alerts endpoint says about the SWITCH:
+ *  'on', 'off', 'not-off' (the token may not read alerts, and GitHub did not
+ *  say they are disabled — see "EVERY CALL STAYS INSIDE THAT SCOPE" above for
+ *  the measurement), or null for an answer that says nothing. */
+export function alertsVerdict(status, message = '') {
+  if (status === 200) return 'on';
+  if (/^Dependabot alerts are disabled/i.test(message)) return 'off';
+  if (status === 403 && /^Resource not accessible/i.test(message)) return 'not-off';
+  return null;
+}
+
+async function alertsState(repo) {
+  const path = `/repos/${OWNER}/${repo}/dependabot/alerts?per_page=1`;
+  const res = await request(path);
+  // The alerts themselves are not this script's business and are not read.
+  const message = res.status === 200 ? '' : String((await res.json().catch(() => null))?.message ?? '');
+  const verdict = alertsVerdict(res.status, message);
+  if (!verdict) throw new CouldNotCheck(`${path}: HTTP ${res.status}${message ? ` (${message.slice(0, 120)})` : ''}`);
+  return verdict;
+}
+
+/** The highest vX.Y.Z among a matching-refs answer, by semver and not by list
+ *  order (as text, v0.9.0 sorts after v0.24.0). */
+export function newestVersionTag(refs) {
+  const versions = (refs || [])
+    .map((r) => /^refs\/tags\/v(\d+)\.(\d+)\.(\d+)$/.exec(String(r?.ref || '')))
+    .filter(Boolean)
+    .map((m) => m.slice(1).map(Number))
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+  return versions.length ? `v${versions.at(-1).join('.')}` : null;
+}
+
+// The bump's nested release.yml call, the one place this repo pins its own
+// release: Dependabot rolls that line after EVERY release, so counting it
+// would ask for a release for ever.
+const SELF_PIN_FILE = '.github/workflows/kit-pin-bump.yml';
+const SELF_PIN_LINE = /^[+-]\s*uses: jsvolos63\/vendor-cli\/\.github\/workflows\/release\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+\s*$/;
+
+/** The consumer-facing files among a compare or commit payload's `files`,
+ *  less a kit-pin-bump.yml whose every changed line is that pin. A file with
+ *  no `patch` (GitHub leaves it out of a very large one) counts. */
+export function consumerFacing(files) {
+  return (files || []).filter((f) => {
+    if (!CONSUMER_WORKFLOWS.includes(f.filename) && !String(f.filename).startsWith(CONSUMER_ACTIONS)) return false;
+    if (f.filename !== SELF_PIN_FILE || typeof f.patch !== 'string') return true;
+    const changed = f.patch.split('\n').filter((l) => /^[+-]/.test(l));
+    return !changed.length || changed.some((l) => !SELF_PIN_LINE.test(l));
+  }).map((f) => f.filename);
+}
+
+/** What main changed in the files consumers call, and no release carries:
+ *  { tag, files, since }, or null when there is nothing. `files` is the NET
+ *  difference from the newest release, so a change taken back is not one.
+ *  `since` is the date of the oldest unreleased commit that changed one of
+ *  them, read commit by commit from the oldest, since the compare payload
+ *  does not say which commit changed what; it stops at the first hit. */
+async function unreleasedWorkflows(repo, branch) {
+  const base = `/repos/${OWNER}/${repo}`;
+  const tag = newestVersionTag(await api(`${base}/git/matching-refs/tags/v`));
+  if (!tag) throw new CouldNotCheck('no vX.Y.Z tag to compare the workflows against');
+  const cmp = await api(`${base}/compare/${tag}...${encodeURIComponent(branch)}`);
+  const files = consumerFacing(cmp.files);
+  if (!files.length) return null;
+  for (const c of cmp.commits || []) {
+    const commit = await api(`${base}/commits/${c.sha}`);
+    if (consumerFacing(commit.files).some((f) => files.includes(f))) {
+      return { tag, files, since: commit.commit.committer.date };
+    }
+  }
+  throw new CouldNotCheck(`${files.join(', ')} differ from ${tag}, but no commit since it changed them`);
+}
+
 async function main() {
   if (!TOKEN) {
     const msg =
@@ -644,7 +763,7 @@ async function main() {
   for (const { repo, kind } of REPOS) {
     const row = {
       repo, kind, scheduled: [], disabled: [], redOnMain: [], stranded: [], stalePulls: [], badPulls: [], held: [],
-      unrecordedHolds: [], readyPulls: [], stalePins: [], unchecked: [],
+      unrecordedHolds: [], readyPulls: [], stalePins: [], alerts: null, unreleased: null, unchecked: [],
     };
     try {
       const [branches, pulls, repoPins, meta, wfs] = await Promise.all([
@@ -677,6 +796,39 @@ async function main() {
           `${repo}: \`${w}\` has been DISABLED by GitHub for inactivity — it no longer runs at all, ` +
           'and its last run reads green for ever. Re-enable it on the Actions page.'
         );
+      }
+
+      // Read apart from the calls above, so a failure here costs this answer
+      // and no other.
+      try {
+        row.alerts = await alertsState(repo);
+      } catch (e) {
+        if (!(e instanceof CouldNotCheck)) throw e;
+        row.unchecked.push(`Dependabot alerts: ${e.message}`);
+      }
+      if (row.alerts === 'off') {
+        add(`${repo}|alerts-off`,
+          `${repo}: Dependabot alerts are switched OFF, so a new advisory in its tree gets no alert and no security ` +
+          `PR — turn on Dependabot alerts and Dependabot security updates: https://github.com/${OWNER}/${repo}/settings/security_analysis`
+        );
+      }
+
+      if (repo === SELF.repo) {
+        try {
+          row.unreleased = await unreleasedWorkflows(repo, meta.default_branch);
+        } catch (e) {
+          if (!(e instanceof CouldNotCheck)) throw e;
+          row.unchecked.push(`unreleased workflows: ${e.message}`);
+        }
+        const u = row.unreleased;
+        if (u && days(u.since) > UNRELEASED_WORKFLOW_DAYS) {
+          const names = u.files.map((f) => f.replace('.github/workflows/', ''));
+          add(`${repo}|unreleased|${names.join(',')}`,
+            `${repo}: ${names.map((n) => `\`${n}\``).join(', ')} changed on ${meta.default_branch}, the oldest change ` +
+            `${days(u.since).toFixed(0)}d ago, and ${u.tag} is still the newest release — consumers call ${names.length > 1 ? 'them' : 'it'} at a release's commit, ` +
+            'so the change has reached nobody. Bump the version in package.json if it still names that release, and the release tags itself; if it is already higher, the release run failed.'
+          );
+        }
       }
 
       // One line per failing workflow: one question 1 already reports red is
@@ -843,7 +995,8 @@ async function main() {
       console.log(
         '  every scheduled run green, no default branch red, no bot PR stale/red/conflicted, no green PR left open' +
         (held.length ? ` but the ${held.length} held on purpose` : '') +
-        ', nothing stranded, every pin current.'
+        ', nothing stranded, every pin current, no Dependabot alerts known to be off, ' +
+        `no workflow change here has waited more than ${UNRELEASED_WORKFLOW_DAYS} days for a release.`
       );
     }
   }
@@ -885,7 +1038,8 @@ export function renderMarkdown(status, findings, unchecked, rows, fingerprint = 
       'Every repo\'s last scheduled run succeeded, no default branch is red, no `auto/*` branch is stranded, ' +
       `no bot PR is stale, red or conflicted${held.length ? ' but the ones held on purpose below' : ''}, ` +
       'no green PR has been left open a day, ' +
-      'and every `@jfs/*` pin is current.',
+      'every `@jfs/*` pin is current, no repo\'s Dependabot alerts are known to be off, ' +
+      `and no workflow change here has waited more than ${UNRELEASED_WORKFLOW_DAYS} days for a release.`,
       ''
     );
   }
@@ -902,8 +1056,8 @@ export function renderMarkdown(status, findings, unchecked, rows, fingerprint = 
   }
   out.push(
     '### Per repo', '',
-    '| repo | scheduled runs | red on default branch | stranded | stale bot PRs | red / conflicted bot PRs | held bot PRs | green, left open | pins behind |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |'
+    '| repo | scheduled runs | red on default branch | stranded | stale bot PRs | red / conflicted bot PRs | held bot PRs | green, left open | pins behind | Dependabot alerts | unreleased workflows |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
   );
   for (const r of rows) {
     const runs = r.scheduled.length
@@ -928,7 +1082,16 @@ export function renderMarkdown(status, findings, unchecked, rows, fingerprint = 
       `| ${r.repo} | ${runs} | ${redOnMain || '—'} | ${r.stranded.join(', ') || '—'} | ` +
       `${r.stalePulls.map((p) => '#' + p.number).join(', ') || '—'} | ${badPulls || '—'} | ${heldCell || '—'} | ` +
       `${(r.readyPulls || []).map((p) => '#' + p.number).join(', ') || '—'} | ` +
-      `${r.stalePins.map((p) => `${p.kit} −${p.behind}`).join(', ') || '—'} |`
+      `${r.stalePins.map((p) => `${p.kit} −${p.behind}`).join(', ') || '—'} | ` +
+      `${{ on: 'on', off: '✗ off', 'not-off': 'not off' }[r.alerts] || '—'} | ` +
+      `${(r.unreleased?.files || []).map((f) => f.replace('.github/workflows/', '')).join(', ') || '—'} |`
+    );
+  }
+  if (rows.some((r) => r.alerts === 'not-off')) {
+    out.push(
+      '', '`not off` under Dependabot alerts: the token may not read the alerts, and GitHub did not say they are ' +
+      'disabled, which it did say of every repo that had them off when this was measured (2026-12-25, with a ' +
+      'GitHub App\'s token).'
     );
   }
   out.push('', '_Generated by `tools/family-liveness.mjs`. See the family maintenance protocol, "Who watches the watchers"._');

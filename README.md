@@ -367,7 +367,9 @@ additionally keeps its own vendor integration test (`test-vendor.mjs`, or
 real surface. `test/workflows.test.mjs` reads the reusable workflows
 themselves — inputs declared and read, every caller's `with:` accepted, step
 and job references resolved, the pinning policy — since one of them,
-`kit-pin-bump.yml`, has no caller in this repo to execute it.
+`kit-pin-bump.yml`, has no caller in this repo to execute it. One of its tests
+asks GitHub for the commit that workflow's nested `release.yml` pin names, so
+`npm test` needs the network.
 
 ## Releasing a change
 

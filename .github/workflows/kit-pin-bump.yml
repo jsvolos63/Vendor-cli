@@ -120,7 +120,8 @@
 # below, is pinned by SHA instead.
 #
 # One place to fix the flow for every consumer. Treat edits here like kit
-# API changes: they land in every repo's next scheduled bump at once.
+# API changes. A consumer runs one once this repo has released it (bump the
+# version) and Dependabot has rolled that repo's pin.
 name: Kit pin bump
 
 on:
@@ -211,8 +212,9 @@ on:
           ('' skips). The default does nothing in a repo with no
           MAINTENANCE.md — jfs-maintenance-sync refuses to create one, on
           purpose. Same reason as the CLAUDE.md step: family CI checks the
-          block against vendor-cli main, so an edit to the canonical text
-          must reach every consumer, and this is its backstop.
+          block against the vendor-cli commit the caller's `uses:` names, so
+          an edit to the canonical text must reach every consumer, and this
+          is its backstop.
         type: string
         default: |
           if [ -f MAINTENANCE.md ]; then npx --no-install jfs-maintenance-sync; fi

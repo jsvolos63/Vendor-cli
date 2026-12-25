@@ -23,8 +23,20 @@
 # runtimes with no human anywhere — the suites fake the network, so CI says
 # nothing about what a release DOES. Dependabot's cooldown gives a bad release
 # a week to be yanked; this makes a session read it before it ships.
-# Development dependencies still merge on green: they run in CI and on
-# laptops, never in production.
+# Development dependencies still merge on green, with one exception
+# (2026-12-25): a GROUPED development-only update that also moves a
+# production entry of package-lock.json is held, and the hold names the
+# entries. This header used to say development dependencies run in CI and on
+# laptops, "never in production", and that was wrong: the metadata names only
+# the packages Dependabot set out to bump, and one lockfile serves both
+# trees, so a development bump can move a package production installs. Three
+# of the 54 development groups the family had merged did. John's News #132
+# (2026-11-01) merged a new linkedom, which its article extractor also needs,
+# 57 seconds after it opened; market-monitor #512 and #519 moved tldts-core.
+# The two lockfiles are read through the API, at the PR's merge base and at
+# its head; the job still checks nothing out. A repo with no lockfile
+# (Weather) has nothing to compare. A lockfile that cannot be read fails the
+# run, and the step says why.
 #
 # The test is Dependabot's own metadata — the `updated-dependencies:` block it
 # writes into its commit message: a `dependency-type:` per dependency
@@ -96,9 +108,11 @@ on:
           Leave an npm grouped version update open, minor or patch, when it
           bumps a direct production dependency (Dependabot's
           `dependency-type: direct:production` beside a `dependency-group:`),
-          so a session reads the release before it deploys (FAM-4). An
-          ungrouped one — a security update — still merges. Default true;
-          false restores merging every minor/patch bump on green.
+          or when it names development dependencies only but moves a
+          production entry of package-lock.json, so a session reads the
+          release before it deploys (FAM-4). An ungrouped one — a security
+          update — still merges. Default true; false restores merging every
+          minor/patch bump on green.
         type: boolean
         default: true
     # Both optional: a caller that passes neither keeps the default token.
@@ -181,12 +195,17 @@ jobs:
         run: |
           set -euo pipefail
           # Why a PR was left open, for the digest step below. A no-op outside
-          # Actions (the suite runs this script with no GITHUB_OUTPUT).
+          # Actions (the suite runs this script with no GITHUB_OUTPUT). The
+          # optional second argument is the list of production lockfile
+          # entries the PR moves, one line, already sanitised.
           held() {
-            if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'held=%s\nnumber=%s\n' "$1" "$number" >> "$GITHUB_OUTPUT"; fi
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              printf 'held=%s\nnumber=%s\n' "$1" "$number" >> "$GITHUB_OUTPUT"
+              if [ -n "${2:-}" ]; then printf 'moved=%s\n' "$2" >> "$GITHUB_OUTPUT"; fi
+            fi
           }
           pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$HEAD_BRANCH" --state open \
-                --json number,author,headRefOid,body,title --jq '.[0]')
+                --json number,author,headRefOid,baseRefName,body,title --jq '.[0]')
           if [ -z "$pr" ] || [ "$pr" = "null" ]; then
             echo "No open PR for $HEAD_BRANCH — nothing to merge"; exit 0
           fi
@@ -253,20 +272,126 @@ jobs:
                 echo "what changed between the versions, then squash-merge it by hand once CI is green."
               } >> "$GITHUB_STEP_SUMMARY"
               held production; exit 0
+            elif [ "$types" = "direct:development" ] && grep -qE 'dependency-group: *[^ ]' <<<"$meta"; then
+              # A development-only group can still move a package production
+              # installs: compare the production entries of the lockfile at the
+              # PR's merge base and at its head (see the header). Merge base,
+              # not the base branch as it is now: main may have moved on, and
+              # its own changes are not this PR's.
+              #
+              # A read that fails is a RED RUN, not a hold, and never a merge.
+              # It says nothing about the PR, so a digest asking for a review
+              # of its packages would be the wrong request, and a one-off API
+              # error is cured by re-running the job, which then merges or
+              # holds by itself. Either way the PR stays open and green, which
+              # the family monitor reports once it has been so for a day.
+              unreadable() {
+                echo "::error::Could not compare package-lock.json for Dependabot PR #$number: $1. Nothing says whether this development update moves a production package, so it was not merged. The PR is left open, green: re-run this job, and if it fails again compare the two lockfiles by hand."
+                exit 1
+              }
+              work=$(mktemp -d)
+              trap 'rm -rf "$work"' EXIT
+              base_ref=$(jq -r '.baseRefName | @uri' <<<"$pr")
+              merge_base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base_ref...$HEAD_SHA?per_page=1" --jq '.merge_base_commit.sha') \
+                || unreadable "the compare request failed"
+              [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]] || unreadable "the compare answer names no merge base"
+              # The raw media type, so a lockfile over 1 MB is served too. Only
+              # "Not Found" means the commit has no lockfile (an empty one, so a
+              # repo with none at either end moves nothing); GitHub's other
+              # 404, "No commit found for the ref", is a failed read.
+              lockfile() {
+                if ! gh api -H 'Accept: application/vnd.github.raw+json' \
+                       "repos/$GITHUB_REPOSITORY/contents/package-lock.json?ref=$1" > "$2" 2> "$work/err"; then
+                  if ! grep -qF 'gh: Not Found (HTTP 404)' "$work/err"; then
+                    cat "$work/err"; unreadable "reading it at ${1:0:7} failed"
+                  fi
+                  echo '{"packages":{}}' > "$2"
+                fi
+              }
+              lockfile "$merge_base" "$work/base.json"
+              lockfile "$HEAD_SHA" "$work/head.json"
+              # A production entry is one of `packages`, the root aside, that
+              # does not say `"dev": true` (devOptional is production too). It
+              # moved if it was added or removed, changed version, resolved or
+              # integrity, or crossed between the two trees. The lockfile is
+              # untrusted text: a name or version is printed only when it looks
+              # like one (the digest's own patterns), jq's own error text is
+              # dropped, and the list is capped.
+              moved=$(jq -rn --slurpfile base "$work/base.json" --slurpfile head "$work/head.json" '
+                def entries: if length == 1 and (.[0].packages | type) == "object" then .[0].packages | del(.[""])
+                             else error("not a lockfile with a packages object") end;
+                def production: if . == null then null
+                                elif type != "object" then error("an entry is not an object")
+                                elif .dev == true then null
+                                else [.version, .resolved, .integrity] end;
+                def shown($pattern; $max; $else): if type == "string" and length <= $max and test($pattern) then . else $else end;
+                def name: split("node_modules/") | last
+                  | shown("\\A(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*\\z"; 214; "an entry with an unusual name");
+                def at: .version | shown("\\A[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?\\z"; 64; "(no plain version)");
+                ($base | entries) as $old | ($head | entries) as $new
+                | [ ($old + $new | keys[]) as $path
+                    | $old[$path] as $o | $new[$path] as $n
+                    | ($o | production) as $was | ($n | production) as $is
+                    | select($was != $is)
+                    | ($path | name) + " "
+                      + if $o == null then "\($n | at) added"
+                        elif $n == null then "\($o | at) removed"
+                        elif $was == null then "\($o | at) -> \($n | at), now production"
+                        elif $is == null then "\($o | at) -> \($n | at), now development only"
+                        elif $o.version == $n.version then "\($n | at), same version from another tarball"
+                        else "\($o | at) -> \($n | at)" end ]
+                | unique
+                | (.[:20] | join("; ")) + if length > 20 then "; (\(length - 20) more not listed)" else "" end
+              ' 2>/dev/null) || unreadable "one of the two is not a lockfile this step can parse"
+              if [ -n "$moved" ]; then
+                echo "PR #$number bumps development dependencies only, but its lockfile moves production packages ($moved) — left open for a session to read what moved before it deploys (FAM-4)"
+                {
+                  echo "### Dependabot PR #$number held: it moves production packages"
+                  echo
+                  echo "It names development dependencies only, but these production entries of package-lock.json move with it:"
+                  echo
+                  while IFS= read -r m; do echo "- \`$m\`"; done <<<"${moved//; /$'\n'}"
+                  echo
+                  echo "Read what changed in each, then squash-merge it by hand once CI is green."
+                } >> "$GITHUB_STEP_SUMMARY"
+                held transitive-production "$moved"; exit 0
+              fi
+              echo "PR #$number bumps development dependencies only, and no production entry of package-lock.json moves"
             fi
           fi
           # The head check above is a snapshot; bind the merge itself to the
           # SHA the green run validated so a push landing in between is
           # refused by GitHub rather than merged unvalidated.
-          if ! gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" \
-                 --repo "$GITHUB_REPOSITORY" "$number"; then
+          #
+          # One refusal is worth trying again, up to four attempts 5 s apart:
+          # "Base branch was modified. Review and try the merge again." is
+          # GitHub saying another merge landed on the base while it computed
+          # this one. Dependabot opens one PR per workflow path and their CI
+          # finishes seconds apart, so they collide: Weather #185, pwa-kit #66
+          # and availability #17 were each refused that way on 2026-12-01 and
+          # stood open and green for weeks. Anything else is refused at once.
+          attempt=1
+          until out=$(gh pr merge --squash --delete-branch --match-head-commit "$HEAD_SHA" \
+                        --repo "$GITHUB_REPOSITORY" "$number" 2>&1); do
+            printf '%s\n' "$out"
+            if [[ "$out" == *"Base branch was modified"* ]]; then
+              if [ "$attempt" -lt 4 ]; then
+                echo "Another merge landed on the base first (attempt $attempt of 4) — trying again"
+                attempt=$((attempt + 1))
+                sleep "${MERGE_RETRY_SECONDS:-5}"
+                continue
+              fi
+              echo "::error::The merge of Dependabot PR #$number was refused 4 times because the base branch kept moving. The PR is left open, green: re-run this job."
+              exit 1
+            fi
             if [ "${IDENTITY:-default}" = "app" ]; then
               echo "::error::The family App's merge of Dependabot PR #$number was refused: the branch protection or ruleset on the default branch must let the App merge a PR with green checks, or a conflict or permissions gap is in the way. The PR is left open, green."
             else
               echo "::error::The merge of Dependabot PR #$number was refused. It used the default token because no family App secrets reached this workflow, and the family branch protection refuses the default token's merges: give this repository FAMILY_BOT_APP_ID and FAMILY_BOT_PRIVATE_KEY (vendor-cli's MAINTENANCE.md, FAM-1 (b)). The PR is left open, green."
             fi
             exit 1
-          fi
+          done
+          if [ -n "$out" ]; then printf '%s\n' "$out"; fi
           echo "Merged Dependabot PR #$number"
           if [ "${IDENTITY:-default}" = "app" ]; then
             echo "Merged as the family App."
@@ -278,7 +403,8 @@ jobs:
       # package's release notes and what changed" used to mean opening the
       # registry by hand for every package, with only a step summary nobody
       # reads to say a PR was waiting. This posts the facts a reviewer checks
-      # first, once per set of versions: how old each release is, install-time
+      # first, once per set of versions (and, for a hold about the lockfile, of
+      # production entries that moved): how old each release is, install-time
       # scripts (new ones flagged), maintainer changes, dependencies added or
       # dropped. Dependabot's own body already carries the release notes.
       #
@@ -288,8 +414,10 @@ jobs:
       # wraps every name in a code span (a bare `@netlify/blobs` would mention
       # a team) and posts no maintainer email. continue-on-error: a registry
       # or API hiccup costs the digest, never the run. The comment notifies,
-      # which is the point; the marker keeps a rebase of the same versions
-      # from posting it twice.
+      # which is the point; the marker keeps a rebase that changes neither the
+      # versions nor what moved from posting it twice. Both, because Dependabot
+      # re-resolves a held PR's lockfile under the same named versions
+      # (FlightCheck #284), and the old list would stand as the answer.
       - name: Post a review digest on the held PR
         if: steps.merge.outputs.held != ''
         continue-on-error: true
@@ -298,9 +426,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.merge.outputs.number }}
           HELD: ${{ steps.merge.outputs.held }}
+          MOVED: ${{ steps.merge.outputs.moved }}
         run: |
           node --input-type=module <<'DIGEST'
           import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
           const repo = process.env.GITHUB_REPOSITORY;
           const number = process.env.PR_NUMBER;
           if (!/^\d+$/.test(String(number))) { console.log('no PR number — no digest'); process.exit(0); }
@@ -317,9 +447,14 @@ jobs:
             if (NAME.test(m[1]) && VER.test(m[2]) && VER.test(to)) bumps.set(m[1], { from: m[2], to });
           }
           if (!bumps.size) { console.log('no readable bumps in the PR text — no digest'); process.exit(0); }
-          const key = [...bumps].map(([n, v]) => `${n}@${v.to}`).sort().join(',');
+          // Set only when the hold is about the lockfile: the merge step has
+          // already sanitised the list, and this holds it to that alphabet. Its
+          // hash goes in the marker, since its text could close the comment.
+          const moved = String(process.env.MOVED || '').split('; ').filter((m) => /^[\w@/.~(),> -]{1,400}$/.test(m));
+          const key = [...bumps].map(([n, v]) => `${n}@${v.to}`).sort().join(',')
+            + (moved.length ? ` moved:${createHash('sha256').update(moved.join('; ')).digest('hex').slice(0, 16)}` : '');
           const marker = `<!-- jfs-dependabot-digest: ${key} -->`;
-          if ((pr.comments || []).some((c) => String(c.body || '').includes(marker))) { console.log('digest already posted for these versions'); process.exit(0); }
+          if ((pr.comments || []).some((c) => String(c.body || '').includes(marker))) { console.log('digest already posted for these versions and what they move'); process.exit(0); }
           const view = (spec) => {
             try {
               return JSON.parse(execFileSync('npm', ['view', spec, 'version', 'time', 'maintainers', 'scripts', 'dependencies', '--json'],
@@ -332,6 +467,11 @@ jobs:
           const code = (s) => '`' + String(s).replace(/`/g, '') + '`';
           const days = (iso) => Math.floor((Date.now() - Date.parse(iso)) / 86400000);
           const out = [marker, `**Review digest** for this held update (${process.env.HELD || 'held'}): registry facts to check before merging by hand.`, ''];
+          if (moved.length) {
+            out.push('The update names development dependencies only, but these **production** entries of `package-lock.json` move with it:', '');
+            for (const m of moved) out.push(`- ${code(m)}`);
+            out.push('', 'The packages it names:', '');
+          }
           for (const [name, { from, to }] of bumps) {
             out.push(`- ${code(name)} ${code(from)} → ${code(to)} · https://www.npmjs.com/package/${name}/v/${to}`);
             const a = view(`${name}@${from}`);
