@@ -789,9 +789,8 @@ Six properties not to undo:
   with them on (2026-12-25). The second is read as "not disabled, as far as
   this token can see": not a finding, not could-not-check, and `not off`
   rather than `on` in the table. Any other failure there is could-not-check.
-  The monitor's own personal token had not asked by then: MAINTENANCE.md,
-  "What nothing watches", says what its first report must show before
-  `not off` can be believed.
+  The monitor's own personal token gets the same answers: its first run after
+  0.24.1 read the same seven as off (MAINTENANCE.md, "What nothing watches").
 - **It never judges its own workflow.** Its run goes red on every finding and
   every could-not-check, so reading `family-liveness.yml`'s runs here would
   latch it: one bad Monday reddens the run, the next Monday reports that red
